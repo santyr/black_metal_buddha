@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import smtplib
+import ssl
 from email.message import EmailMessage
 
 from ..models import Order, Shipment
@@ -33,9 +34,12 @@ class EmailSender:
         message["Subject"] = subject
         message.set_content(body)
 
+        tls_context = ssl.create_default_context()
+        tls_context.minimum_version = ssl.TLSVersion.TLSv1_2
+
         with smtplib.SMTP(self.config.smtp_host, self.config.smtp_port, timeout=20) as smtp:
             smtp.ehlo()
-            smtp.starttls()
+            smtp.starttls(context=tls_context)
             smtp.ehlo()
             if self.config.smtp_username:
                 smtp.login(self.config.smtp_username, self.config.smtp_password or "")
