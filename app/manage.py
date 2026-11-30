@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 
 from .catalog import get_product
 from .catalog_ops import (
@@ -333,7 +334,10 @@ def sync_printful_catalog(args: argparse.Namespace) -> None:
             result = sync_catalog(session, apply=not args.dry_run)
     except CatalogSyncError as exc:
         raise SystemExit(str(exc)) from None
-    print(json.dumps(result, sort_keys=True))
+    except OperationalError:
+        raise SystemExit("Catalog sync database operation failed. Check PostgreSQL availability.") from None
+    if not args.quiet or args.dry_run:
+        print(json.dumps(result, sort_keys=True))
 
 
 def printful_catalog_status(_: argparse.Namespace) -> None:
@@ -421,6 +425,7 @@ def parser() -> argparse.ArgumentParser:
 
     sync = sub.add_parser("sync-printful-catalog")
     sync.add_argument("--dry-run", action="store_true")
+    sync.add_argument("--quiet", action="store_true", help="Suppress routine successful sync output")
     sync.set_defaults(func=sync_printful_catalog)
 
     status = sub.add_parser("printful-catalog-status")
