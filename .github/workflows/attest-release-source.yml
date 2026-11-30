@@ -1,0 +1,65 @@
+name: attest release source
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  attest:
+    # Forks run the normal tests without access to attestation write permissions.
+    if: >-
+      (github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name != 'pull_request' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Archive the source revision
+        run: |
+          set -euo pipefail
+          git archive --format=tar.gz --prefix=blackmetalbuddha/ \
+            --output=blackmetalbuddha-source.tar.gz "$GITHUB_SHA"
+          sha256sum blackmetalbuddha-source.tar.gz > blackmetalbuddha-source.tar.gz.sha256
+      - name: Attest source archive
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: blackmetalbuddha-source.tar.gz
+      - name: Upload source archive and checksum
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: blackmetalbuddha-source
+          path: |
+            blackmetalbuddha-source.tar.gz
+            blackmetalbuddha-source.tar.gz.sha256
+          if-no-files-found: error
+
+  verify:
+    needs: attest
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: blackmetalbuddha-source
+      - name: Verify the archive, source revision and signing workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum --strict --check blackmetalbuddha-source.tar.gz.sha256
+          gh attestation verify blackmetalbuddha-source.tar.gz \
+            --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/attest-release-source.yml" \
+            --source-digest "$GITHUB_SHA" --source-ref "$GITHUB_REF"
