@@ -1,0 +1,10 @@
+[Unit]
+Description=Reconcile Black Metal Buddha sandbox payments
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+Unit=blackmetalbuddha-staging-reconcile.service
+
+[Install]
+WantedBy=timers.target

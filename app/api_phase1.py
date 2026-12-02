@@ -4,7 +4,8 @@ import hashlib
 import json
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+import httpx
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -20,14 +21,12 @@ from .orders import (
     get_order_by_square_order_id,
     mark_paid_and_enqueue,
     set_shipping_rate,
-    set_square_checkout,
-    shipping_quote_is_fresh,
-    sync_square_pricing,
-    validate_pending_catalog,
 )
+from .paypal_checkout import lock_order, price_order, reconcile_payment, start_order
+from .payments.paypal import PayPalClient
 from .payments.square import SquareClient, verify_square_webhook
 from .rate_limit import limiter
-from .refunds import apply_refund_status, get_refund_by_square_id
+from .refunds import apply_paypal_refund, apply_refund_status, get_refund_by_square_id, refund_capture_id
 from .schemas import CatalogVariantOut, CreateOrderIn, OrderOut, SelectShippingIn, ShippingRateOut
 from .settings import settings
 from .storefront import sellable_catalog
@@ -157,6 +156,7 @@ def api_catalog(session: Session = Depends(db_session)):
 def api_create_order(
     data: CreateOrderIn,
     request: Request,
+    response: Response,
     session: Session = Depends(db_session),
 ):
     _require_phase1()
@@ -165,6 +165,9 @@ def api_create_order(
         order = create_order(session, data)
     except OrderError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    response.set_cookie("bmb-checkout-order", order.id, httponly=True,
+                        secure=request.url.scheme == "https" or settings.app_env != "development",
+                        samesite="lax", max_age=3600, path="/api/v1/orders")
     return _order_out(order)
 
 
@@ -186,7 +189,9 @@ def api_shipping_rates(
     _require_phase1()
     _limit_customer_mutation(request, bucket="shipping-rates", limit=60)
     order = _get_order_or_404(session, order_number)
-    if order.square_payment_link_id:
+    if settings.paypal_configured and request.cookies.get("bmb-checkout-order") != order.id:
+        raise HTTPException(404, "Order not found")
+    if order.square_payment_link_id or order.paypal_create_key:
         raise HTTPException(status_code=409, detail="Checkout already created")
 
     try:
@@ -207,7 +212,9 @@ def api_select_shipping(
     _require_phase1()
     _limit_customer_mutation(request, bucket="select-shipping", limit=30)
     order = _get_order_or_404(session, order_number)
-    if order.square_payment_link_id:
+    if settings.paypal_configured and request.cookies.get("bmb-checkout-order") != order.id:
+        raise HTTPException(404, "Order not found")
+    if order.square_payment_link_id or order.paypal_create_key:
         raise HTTPException(status_code=409, detail="Checkout already created")
 
     try:
@@ -220,6 +227,7 @@ def api_select_shipping(
         raise HTTPException(status_code=400, detail="Shipping method is not currently available")
 
     try:
+        lock_order(session, order)
         set_shipping_rate(
             session,
             order,
@@ -241,34 +249,159 @@ def api_square_checkout(
 ):
     _require_phase1()
     _limit_customer_mutation(request, bucket="square-checkout", limit=20)
+    raise HTTPException(status_code=410, detail="Square checkout has retired")
+
+
+def _paypal_guest_order(session, request, order_number, *, allow_in_flight=False):
     order = _get_order_or_404(session, order_number)
-    if order.square_payment_link_id:
-        return _order_out(order, order.square_checkout_url)
-    if not shipping_quote_is_fresh(order):
-        raise HTTPException(status_code=409, detail="Shipping quote is missing or expired")
-    try:
-        validate_pending_catalog(session, order)
-    except OrderError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from None
+    canary = (order.is_canary and settings.app_env == "production" and settings.production_canary_mode
+              and not settings.production_checkout_enabled)
+    if not canary and not (allow_in_flight and order.paypal_order_id):
+        _require_phase1()
+    if not settings.paypal_configured:
+        raise HTTPException(status_code=503, detail="PayPal checkout is unavailable")
+    if request.cookies.get("bmb-checkout-order") != order.id:
+        raise HTTPException(status_code=404, detail="Order not found")
+    _limit_customer_mutation(request, bucket="paypal-checkout", limit=30)
+    return order
 
-    client = SquareClient()
-    try:
-        payment_link = client.create_payment_link(order)
-        square_order = client.get_order(payment_link["order_id"])
-        sync_square_pricing(session, order, square_order)
-        set_square_checkout(
-            session,
-            order,
-            payment_link_id=payment_link["id"],
-            square_order_id=payment_link["order_id"],
-            checkout_url=payment_link["url"],
-        )
-    except OrderError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail="Unable to create Square checkout") from exc
 
-    return _order_out(order, payment_link["url"])
+@router.post("/orders/{order_number}/paypal-price", response_model=OrderOut)
+def paypal_price(order_number: str, request: Request, session: Session = Depends(db_session)):
+    order = _paypal_guest_order(session, request, order_number)
+    try:
+        price_order(session, order, settings)
+    except OrderError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return _order_out(order)
+
+
+@router.post("/orders/{order_number}/paypal-token")
+def paypal_token(order_number: str, request: Request, session: Session = Depends(db_session)):
+    _paypal_guest_order(session, request, order_number)
+    try:
+        return {"clientToken": PayPalClient(settings).browser_token()}
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, "PayPal is temporarily unavailable") from exc
+
+
+@router.post("/orders/{order_number}/paypal-checkout")
+def paypal_checkout(order_number: str, total_cents: int, request: Request,
+                    session: Session = Depends(db_session)):
+    order = _paypal_guest_order(session, request, order_number)
+    try:
+        return {"orderId": start_order(session, order, PayPalClient(settings), total_cents)}
+    except OrderError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, "Unable to start PayPal checkout. Please try again.") from exc
+
+
+@router.post("/orders/{order_number}/paypal-capture", response_model=OrderOut)
+def paypal_capture(order_number: str, paypal_order_id: str, request: Request,
+                   session: Session = Depends(db_session)):
+    order = _paypal_guest_order(session, request, order_number, allow_in_flight=True)
+    if order.paypal_order_id != paypal_order_id:
+        raise HTTPException(409, "PayPal order mismatch")
+    try:
+        reconcile_payment(session, order, PayPalClient(settings), capture_approved=True)
+        session.commit()
+    except (OrderError, httpx.HTTPError) as exc:
+        raise HTTPException(502, "Payment outcome is being checked. Check order status before retrying.") from exc
+    return _order_out(order)
+
+
+@router.post("/paypal-canary/session")
+def paypal_canary_session(request: Request, response: Response, data: dict,
+                          session: Session = Depends(db_session)):
+    if (settings.app_env != "production" or not settings.production_canary_mode
+            or settings.phase1_api_enabled or settings.production_checkout_enabled):
+        raise HTTPException(404, "Canary checkout unavailable")
+    _limit_customer_mutation(request, bucket="paypal-canary", limit=15)
+    token = data.get("token")
+    if not isinstance(token, str) or len(token) != 36:
+        raise HTTPException(404, "Canary checkout unavailable")
+    order = session.get(Order, token)
+    if (not order or not order.is_canary or not order.shipping_method
+            or order.order_state != "PENDING_PAYMENT"):
+        raise HTTPException(404, "Canary checkout unavailable")
+    response.set_cookie("bmb-checkout-order", order.id, httponly=True, secure=True,
+                        samesite="lax", max_age=3600, path="/api/v1/orders")
+    return _order_out(order)
+
+
+PAYPAL_EVENTS = {
+    "CHECKOUT.ORDER.APPROVED", "CHECKOUT.PAYMENT-APPROVAL.REVERSED",
+    "PAYMENT.CAPTURE.COMPLETED", "PAYMENT.CAPTURE.PENDING", "PAYMENT.CAPTURE.DENIED", "PAYMENT.CAPTURE.DECLINED",
+    "PAYMENT.CAPTURE.REFUNDED", "PAYMENT.CAPTURE.REVERSED", "PAYMENT.REFUND.PENDING",
+    "PAYMENT.REFUND.FAILED",
+}
+
+
+@router.post("/webhooks/paypal", include_in_schema=False)
+def paypal_webhook(request: Request, event: dict, session: Session = Depends(db_session)):
+    event_id = event.get("id")
+    kind = event.get("event_type")
+    if not isinstance(event_id, str) or not 0 < len(event_id) <= 128 or not isinstance(kind, str):
+        raise HTTPException(400, "Invalid PayPal event")
+    client = PayPalClient(settings)
+    try:
+        valid = client.verify_webhook(request.headers, event)
+    except (ValueError, httpx.HTTPError) as exc:
+        raise HTTPException(503, "PayPal verification unavailable") from exc
+    if not valid:
+        raise HTTPException(401, "Invalid PayPal signature")
+    duplicate = select(PaymentEvent).where(PaymentEvent.provider == "paypal",
+                                           PaymentEvent.provider_event_id == event_id)
+    if session.scalar(duplicate):
+        return {"ok": True, "duplicate": True}
+    resource = _object(event.get("resource"), "resource")
+    related = (resource.get("supplementary_data") or {}).get("related_ids") or {}
+    paypal_id = resource.get("order_id") or related.get("order_id")
+    if kind == "CHECKOUT.ORDER.APPROVED":
+        paypal_id = resource.get("id")
+    capture_id = related.get("capture_id") or refund_capture_id(resource)
+    if not capture_id and kind in PAYPAL_EVENTS and kind.startswith("PAYMENT.CAPTURE.") and kind != "PAYMENT.CAPTURE.REFUNDED":
+        capture_id = resource.get("id")
+    order = None
+    if paypal_id:
+        order = session.scalar(select(Order).where(Order.paypal_order_id == paypal_id))
+    if not order and capture_id:
+        order = session.scalar(select(Order).where(Order.paypal_capture_id == capture_id))
+    if order and kind in PAYPAL_EVENTS:
+        try:
+            if kind == "CHECKOUT.ORDER.APPROVED":
+                lock_order(session, order)
+                if order.payment_state == "PENDING":
+                    enqueue_job(session, order, "CAPTURE_PAYPAL_ORDER")
+            else:
+                reconcile_payment(session, order, client)
+            if kind in {"PAYMENT.CAPTURE.REFUNDED", "PAYMENT.REFUND.PENDING", "PAYMENT.REFUND.FAILED"}:
+                apply_paypal_refund(session, order, client.get_refund(resource["id"]), commit=False)
+            if kind == "CHECKOUT.PAYMENT-APPROVAL.REVERSED" and order.payment_state == "PENDING":
+                order.payment_state = "FAILED"
+                order.order_state = "PAYMENT_FAILED"
+            if kind == "PAYMENT.CAPTURE.REVERSED":
+                if not capture_id or order.paypal_capture_id != capture_id:
+                    raise OrderError("PayPal reversal capture mismatch")
+                order.payment_state = "REVERSED"
+                order.order_state = "PAYMENT_REVERSED"
+        except (ValueError, httpx.HTTPError) as exc:
+            raise HTTPException(503, "PayPal payment reconciliation pending") from exc
+    if not order and kind in PAYPAL_EVENTS and (paypal_id or capture_id):
+        # A delivery can race the transaction that first attaches the provider ID.
+        raise HTTPException(503, "PayPal order correlation pending")
+    session.add(PaymentEvent(provider="paypal", provider_event_id=event_id,
+                             provider_payment_id=order.paypal_capture_id if order else None,
+                             event_type=kind[:128], processing_result="RECONCILED" if order else "IGNORED",
+                             payload_hash=hashlib.sha256(json.dumps(event, sort_keys=True).encode()).hexdigest()))
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        if not session.scalar(duplicate):
+            raise
+    return {"ok": True}
 
 
 @router.post("/webhooks/square", include_in_schema=False)

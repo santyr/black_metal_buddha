@@ -10,6 +10,7 @@ User=bmbstaging
 Group=bmbstaging
 WorkingDirectory=/opt/blackmetalbuddha/staging
 EnvironmentFile=/etc/blackmetalbuddha-staging/staging.env
+EnvironmentFile=-/etc/blackmetalbuddha-staging/paypal-sandbox.env
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
 ExecStartPre=/opt/blackmetalbuddha/venv/bin/alembic -c /opt/blackmetalbuddha/staging/alembic.ini upgrade head

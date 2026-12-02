@@ -43,6 +43,12 @@ async def lifespan(_: FastAPI):
         init_db()
     elif phase1_settings.phase1_api_enabled:
         with SessionLocal() as session:
+            canary = get_order(session, phase1_settings.paypal_live_canary_order)
+            if not (canary and canary.is_canary and canary.paypal_capture_id
+                    and canary.payment_state == "COMPLETED" and canary.printful_confirmed_at
+                    and canary.printful_cost_cents is not None
+                    and canary.printful_cost_cents <= canary.total_cents):
+                raise RuntimeError("A completed PayPal production canary is required")
             if phase1_settings.printful_catalog_sync_enabled:
                 state = session.get(PrintfulCatalogState, 1)
                 if state is None or state.store_id != phase1_settings.printful_store_id:
@@ -87,12 +93,17 @@ async def security_headers(request: Request, call_next):
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    paypal_sources = ""
+    paypal_frames = ""
+    if request.url.path in {"/checkout", "/checkout/canary"} and phase1_settings.paypal_configured:
+        paypal_sources = " https://paypal.com https://*.paypal.com https://*.paypalobjects.com"
+        paypal_frames = f"frame-src{paypal_sources}; "
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; "
-        "img-src 'self' data:; "
-        "style-src 'self'; "
-        f"script-src 'self' 'nonce-{nonce}'; "
-        "connect-src 'self'; "
+        f"img-src 'self' data:{paypal_sources}; "
+        f"style-src 'self'{paypal_sources}; "
+        f"script-src 'self' 'nonce-{nonce}'{paypal_sources}; "
+        f"connect-src 'self'{paypal_sources}; {paypal_frames}"
         "base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
     )
 
@@ -322,8 +333,26 @@ def checkout(request: Request):
             title="Checkout | Black Metal Buddha",
             description="Secure Black Metal Buddha checkout.",
             canonical=f"{BASE_URL}/checkout",
+            paypal_sdk_host=(
+                "https://www.sandbox.paypal.com" if phase1_settings.paypal_environment == "sandbox"
+                else "https://www.paypal.com"
+            ) if phase1_settings.paypal_configured else None,
             robots="noindex,nofollow",
         ),
+    )
+
+
+@app.get("/checkout/canary", include_in_schema=False)
+def canary_checkout(request: Request):
+    if (phase1_settings.app_env != "production" or not phase1_settings.production_canary_mode
+            or phase1_settings.phase1_api_enabled or phase1_settings.production_checkout_enabled
+            or not phase1_settings.paypal_configured):
+        raise HTTPException(404, "Canary checkout unavailable")
+    return templates.TemplateResponse(
+        request, "checkout.html",
+        page_context(request, title="Controlled PayPal checkout", robots="noindex,nofollow",
+                     canonical=f"{BASE_URL}/checkout/canary", checkout_canary=True,
+                     paypal_sdk_host="https://www.paypal.com"),
     )
 
 
@@ -333,7 +362,7 @@ def order_status(request: Request, order_number: str):
         order = get_order(session, order_number)
         if order is None:
             raise HTTPException(status_code=404, detail="Order not found")
-        if not phase1_settings.phase1_api_enabled and not order.is_canary:
+        if not phase1_settings.phase1_api_enabled and not (order.is_canary or order.paypal_create_key):
             raise HTTPException(status_code=404, detail="Order status unavailable")
 
         if order.refund_state == "COMPLETED":
@@ -351,6 +380,9 @@ def order_status(request: Request, order_number: str):
         elif order.order_state == "FULFILLMENT_HOLD":
             heading = "Your order is on hold."
             message = "Payment was received. Fulfillment is paused while an issue is resolved."
+        elif order.fulfillment_state == "SIMULATED":
+            heading = "Sandbox payment received."
+            message = "Fulfillment was simulated."
         elif order.order_state == "PAID":
             heading = "Payment received."
             message = "Your payment is confirmed. Fulfillment is queued."
@@ -363,12 +395,15 @@ def order_status(request: Request, order_number: str):
         elif order.order_state == "SHIPPED":
             heading = "Your order has shipped."
             message = "All items have been shipped. Tracking details appear below when available."
+        elif order.order_state == "PAYMENT_REVERSED" or order.payment_state == "REVIEW":
+            heading = "Your payment needs review."
+            message = "Contact support with your order number for help."
         elif order.order_state == "PAYMENT_FAILED":
             heading = "Payment was not completed."
             message = "No fulfillment will occur for this order."
         else:
             heading = "Payment pending."
-            message = "If you just completed Square checkout, this page will update after payment confirmation."
+            message = "This page will update after payment confirmation."
 
         return templates.TemplateResponse(
             request,

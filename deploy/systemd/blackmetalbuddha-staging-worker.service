@@ -1,0 +1,23 @@
+[Unit]
+Description=Black Metal Buddha staging worker
+Requires=blackmetalbuddha-staging.service
+After=blackmetalbuddha-staging.service
+
+[Service]
+User=bmbstaging
+Group=bmbstaging
+WorkingDirectory=/opt/blackmetalbuddha/staging
+EnvironmentFile=/etc/blackmetalbuddha-staging/staging.env
+EnvironmentFile=-/etc/blackmetalbuddha-staging/paypal-sandbox.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/blackmetalbuddha/venv/bin/python -m app.worker
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+UMask=027
+
+[Install]
+WantedBy=multi-user.target

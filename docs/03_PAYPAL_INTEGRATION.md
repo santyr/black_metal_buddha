@@ -6,9 +6,10 @@ Replace Square with PayPal for new customer checkouts. Use the same PayPal
 Business account already configured for Printful billing. Keep the self-hosted
 BMB storefront, catalog, order database and direct Printful integration.
 
-This document specifies the target. The current application still uses Square;
-[the migration plan](superpowers/plans/2026-10-04-paypal-migration.md) must be
-implemented and validated before launch. Existing Square records remain intact.
+The source implements the unified PayPal checkout, with Square retained for
+historical refunds and reconciliation. See the
+[migration checklist](superpowers/plans/2026-10-04-paypal-migration.md) for
+implementation, staging and live evidence.
 
 ## Checkout contract
 
@@ -23,10 +24,11 @@ implemented and validated before launch. Existing Square records remain intact.
   zero tax is allowed only when the approved rules produce zero.
 - Create a single-purchase-unit Orders v2 order with CAPTURE intent for ordinary
   PayPal/card checkout. Bind it to the BMB reference, expected merchant and shipping
-  snapshot. Persist the provider order ID and returned approval URL.
-- Redirect the buyer to supported PayPal payment collection. Verify card/guest
-  checkout eligibility in the merchant account; use eligible PayPal-hosted card
-  fields if needed. Never proxy raw card details through BMB.
+  snapshot. Persist the provider order ID and operation keys.
+- Render one section beneath the final USD total using PayPal JavaScript SDK
+  v6. Check wallet and `advanced_cards` eligibility independently. Guest entry
+  uses hosted card fields and the SDK's issuer-authentication flow. PayPal
+  Account Optional alone does not establish eligibility.
 - Buyer approval/return is not payment. Capture through the server, using the stored
   PayPal order ID and a persistent request ID. An authenticated return may initiate
   capture, but only PayPal's verified completed capture establishes payment.
@@ -41,7 +43,7 @@ uncertain operation with its original key; never generate a new key just because
 of a timeout. Observe documented retention limits and reconcile before retrying
 an operation whose outcome is unknown.
 
-Use `/api/phase1/webhooks/paypal` as the planned listener. Verify real app webhooks
+Use `/api/v1/webhooks/paypal` as the listener. Verify real app webhooks
 with PayPal's official verification API and configured environment-specific
 webhook ID. Verification outages are retryable; unverified events cannot mutate
 payment state. Do not reuse Square signature code. Sandbox simulator delivery
@@ -87,19 +89,10 @@ refunds and reconciliation to Square only for those records, if any exist. Stop
 creating new Square checkouts at cutover; retire legacy credentials/listeners only
 after outstanding records are settled and the retention requirements are met.
 
-## Bitcoin and Lightning
+## Later payments
 
-PayPal documents Pay with Crypto, including Bitcoin-funded payments converted to
-USD for eligible US merchants. Treat it as an optional post-core-checkout phase:
-verify Expanded Checkout approval, integration eligibility and supported wallets.
-Its documented automatic-capture flow differs from ordinary approval-then-capture;
-use the dedicated documented flow rather than blindly reusing the card sequence.
-Test settlement and refunds (which may return stablecoins to buyers), and disclose
-the actual refund behavior before enabling it.
-
-Native Lightning invoice/LNURL support is not established by the reviewed PayPal
-documentation. Keep [ADR-001](10_ADR_LIGHTNING_DEFERRED.md) in force. No additional
-crypto processor, manual conversion or Lightning discount is part of this migration.
+[ADR-001](10_ADR_LIGHTNING_DEFERRED.md) records the Phase 2 Lightning and
+treasury settlement roadmap. Phase 1 adds no separate wallet or crypto integration.
 
 ## Sources
 
@@ -109,8 +102,8 @@ Reviewed 2026-10-04; recheck exact API fields and eligibility during implementat
 - [Payments v2](https://developer.paypal.com/docs/api/payments/v2/)
 - [Webhook verification](https://developer.paypal.com/api/rest/webhooks/rest/)
 - [Idempotency](https://developer.paypal.com/api/rest/reference/idempotency/)
-- [Pay with Crypto eligibility](https://www.paypal.com/us/cshelp/article/what-is-pay-with-crypto-help1236)
-- [Crypto integration](https://developer.paypal.com/crypto/)
+- [SDK v6 wallet](https://developer.paypal.com/checkout/integrate)
+- [SDK v6 hosted card fields](https://developer.paypal.com/expanded/card-fields)
 - [Automatic-payment funding](https://www.paypal.com/webapps/mpp/popup/about-payment-methods)
 - [Payment holds](https://www.paypal.com/us/cshelp/article/why-is-my-payment-on-hold-or-unavailable-help126)
 - [Printful billing](https://help.printful.com/hc/en-us/articles/50264607936785-How-does-the-Printful-billing-system-work)

@@ -52,9 +52,28 @@ class Settings:
     printful_catalog_sync_enabled: bool = False
     printful_catalog_image_dir: str = str(Path(__file__).resolve().parents[1] / ".runtime" / "product-images")
 
+    paypal_environment: str = "sandbox"
+    paypal_client_id: str | None = None
+    paypal_client_secret: str | None = None
+    paypal_merchant_id: str | None = None
+    paypal_webhook_id: str | None = None
+    paypal_tax_rates: str | None = None
+    paypal_guest_cards_verified: bool = False
+    paypal_live_canary_order: str | None = None
+    printful_simulate: bool = False
+
     @classmethod
     def from_env(cls) -> "Settings":
         return cls(
+            paypal_environment=os.getenv("PAYPAL_ENVIRONMENT", "sandbox"),
+            paypal_client_id=os.getenv("PAYPAL_CLIENT_ID", None),
+            paypal_client_secret=os.getenv("PAYPAL_CLIENT_SECRET", None),
+            paypal_merchant_id=os.getenv("PAYPAL_MERCHANT_ID", None),
+            paypal_webhook_id=os.getenv("PAYPAL_WEBHOOK_ID", None),
+            paypal_tax_rates=os.getenv("PAYPAL_TAX_RATES", None),
+            printful_simulate=_bool("PRINTFUL_SIMULATE"),
+            paypal_live_canary_order=os.getenv("PAYPAL_LIVE_CANARY_ORDER"),
+            paypal_guest_cards_verified=_bool("PAYPAL_GUEST_CARDS_VERIFIED"),
             app_env=os.getenv("APP_ENV", "development"),
             public_base_url=os.getenv("PUBLIC_BASE_URL", "https://blackmetalbuddha.com").rstrip("/"),
             database_url=os.getenv("DATABASE_URL", "sqlite:///./black_metal_buddha.db"),
@@ -105,7 +124,21 @@ class Settings:
     def admin_enabled(self) -> bool:
         return bool(self.admin_username and self.admin_password and self.app_secret_key)
 
+    @property
+    def paypal_configured(self) -> bool:
+        return bool(self.paypal_client_id and self.paypal_client_secret and self.paypal_merchant_id)
+
     def validate_safety(self) -> None:
+        if self.paypal_environment not in {"sandbox", "production"}:
+            raise ValueError("Invalid PAYPAL_ENVIRONMENT")
+        if self.printful_simulate and (self.app_env == "production" or self.printful_mode != "disabled"
+                                       or self.printful_confirm_enabled):
+            raise ValueError("Printful simulation requires a nonproduction deployment with writes disabled")
+        if self.paypal_configured:
+            if (self.app_env == "production") != (self.paypal_environment == "production"):
+                raise ValueError("PayPal credentials must match the deployment environment")
+            if self.app_env != "production" and (self.printful_mode != "disabled" or self.printful_confirm_enabled):
+                raise ValueError("PayPal staging forbids Printful writes")
         if self.printful_catalog_sync_enabled and (not self.printful_token or not self.printful_store_id):
             raise ValueError("Printful catalog sync requires a token and store ID")
         if self.printful_mode not in {"disabled", "draft", "production"}:
@@ -139,8 +172,11 @@ class Settings:
                 missing.append("PRODUCTION_CATALOG_APPROVED")
             if not self.production_catalog_fingerprint:
                 missing.append("PRODUCTION_CATALOG_FINGERPRINT")
-            if self.square_environment != "production":
-                missing.append("SQUARE_ENVIRONMENT=production")
+            missing.extend(self.paypal_live_requirements())
+            if not self.paypal_guest_cards_verified:
+                missing.append("PAYPAL_GUEST_CARDS_VERIFIED")
+            if not self.paypal_live_canary_order:
+                missing.append("PAYPAL_LIVE_CANARY_ORDER")
             if self.printful_mode != "production":
                 missing.append("PRINTFUL_MODE=production")
             if not self.printful_confirm_enabled:
@@ -153,14 +189,6 @@ class Settings:
                 missing.append("admin credentials + APP_SECRET_KEY")
             if not self.support_email:
                 missing.append("SUPPORT_EMAIL")
-            if not self.square_access_token:
-                missing.append("SQUARE_ACCESS_TOKEN")
-            if not self.square_location_id:
-                missing.append("SQUARE_LOCATION_ID")
-            if not self.square_webhook_signature_key:
-                missing.append("SQUARE_WEBHOOK_SIGNATURE_KEY")
-            if not self.square_webhook_notification_url:
-                missing.append("SQUARE_WEBHOOK_NOTIFICATION_URL")
             if not self.printful_token:
                 missing.append("PRINTFUL_TOKEN")
             if not self.printful_store_id:
@@ -173,6 +201,18 @@ class Settings:
                     + ", ".join(missing)
                 )
 
+
+    def paypal_live_requirements(self) -> list[str]:
+        checks = {
+            "PAYPAL_ENVIRONMENT=production": self.paypal_environment == "production",
+            "PAYPAL_CLIENT_ID": self.paypal_client_id,
+            "PAYPAL_CLIENT_SECRET": self.paypal_client_secret,
+            "PAYPAL_MERCHANT_ID": self.paypal_merchant_id,
+            "PAYPAL_WEBHOOK_ID": self.paypal_webhook_id,
+            "PAYPAL_TAX_RATES": self.paypal_tax_rates,
+            "HTTPS PUBLIC_BASE_URL": self.public_base_url.startswith("https://"),
+        }
+        return [name for name, configured in checks.items() if not configured]
 
     def validate_canary_safety(self) -> None:
         missing: list[str] = []
@@ -190,8 +230,7 @@ class Settings:
             missing.append("PRODUCTION_CATALOG_APPROVED=true")
         if not self.production_catalog_fingerprint:
             missing.append("PRODUCTION_CATALOG_FINGERPRINT")
-        if self.square_environment != "production":
-            missing.append("SQUARE_ENVIRONMENT=production")
+        missing.extend(self.paypal_live_requirements())
         if self.printful_mode != "production":
             missing.append("PRINTFUL_MODE=production")
         if not self.printful_confirm_enabled:
@@ -200,13 +239,6 @@ class Settings:
             missing.append("EMAIL_MODE=smtp")
         if self.database_url.startswith("sqlite"):
             missing.append("PostgreSQL DATABASE_URL")
-        if not self.square_access_token or not self.square_location_id:
-            missing.append("live Square credentials")
-        expected_square_webhook_url = f"{self.public_base_url}/api/v1/webhooks/square"
-        if not self.square_webhook_signature_key:
-            missing.append("SQUARE_WEBHOOK_SIGNATURE_KEY")
-        if self.square_webhook_notification_url != expected_square_webhook_url:
-            missing.append(f"SQUARE_WEBHOOK_NOTIFICATION_URL={expected_square_webhook_url}")
         if not self.printful_token or not self.printful_store_id:
             missing.append("live Printful credentials")
         if not self.printful_webhook_secret_key:

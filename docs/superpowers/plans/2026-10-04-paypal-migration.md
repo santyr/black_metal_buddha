@@ -1,7 +1,5 @@
 # PayPal Migration Implementation Plan
 
-> **For agentic workers:** Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkboxes for tracking.
-
 **Goal:** Replace Square with PayPal for new BMB customer payments while keeping automated Printful fulfillment and using PayPal for supplier billing.
 
 **Architecture:** Preserve the FastAPI order service, database-backed jobs and Printful protections. Add PayPal Orders/capture/refund support and verified webhooks; retain Square only for historical reconciliation/refunds during cutover.
@@ -10,7 +8,16 @@
 
 **Spec:** [PayPal integration](../../03_PAYPAL_INTEGRATION.md), approved 2026-10-04.
 
-**Status:** Planning only. No PayPal runtime support is delivered by this documentation change.
+**Implemented in source:** SDK v6 wallet and hosted card entry, server-priced orders,
+PayPal Orders v2 and durable request identities, verified webhook processing,
+capture/refund reconciliation and simulated staging fulfillment. The actual API
+prefix is `/api/v1`. The existing Square IDs remain intact.
+
+**Sandbox-tested:** Pending real credentials, HTTPS ingress, and signed app events.
+Local fixtures do not establish sandbox account eligibility or provider behavior.
+
+**Live-verified:** Pending approved live tax rules, live Expanded Checkout
+eligibility, owner authorization and the controlled canary.
 
 ## Global constraints
 
@@ -19,9 +26,7 @@
 - Server controls totals; completed capture is required before paid state.
 - Public checkout and chargeable Printful confirmation remain gated.
 - Staging uses the existing Printful store read-only; mock all fulfillment writes.
-- PayPal settings below are planned, not existing configuration.
 - No LNbits, Strike, additional crypto processor or native Lightning integration.
-- Pay with Crypto is optional after core checkout; not a public-launch requirement.
 - Preserve historical Square identifiers and completed transactions.
 
 ## Review focus
@@ -48,7 +53,7 @@
   token refresh, request timeout/retry preserving the same request ID, and exact
   cents-to-decimal conversion. Run `pytest -q tests/test_paypal.py` and confirm failures.
 - [ ] Add `PAYPAL_ENVIRONMENT=sandbox|production`, client ID/secret, merchant ID,
-  webhook ID/notification URL; keep credentials server-side. Implement fixed trusted
+  webhook ID and `PUBLIC_BASE_URL`; keep credentials server-side. Implement fixed trusted
   PayPal API hosts, bounded timeouts and OAuth token management using httpx.
 - [ ] Test then add a nullable provider discriminator, unique PayPal order/capture
   and refund identifiers, and persistent operation request IDs. Backfill actual
@@ -66,9 +71,8 @@ Create `app/tax.py` and `tests/test_paypal_checkout.py`.
 
 **Interfaces:** `calculate_tax_cents(order: Order) -> int` uses the owner-approved
 rules/configuration and raises when unavailable; no silent zero-tax fallback.
-Planned routes: `POST /api/phase1/orders/{order_number}/paypal-checkout` and
-`POST /api/phase1/orders/{order_number}/paypal-capture`. Responses expose a
-provider-neutral `checkout_url`; capture uses the stored provider order ID.
+Planned routes: `POST /api/v1/orders/{order_number}/paypal-checkout` and
+`POST /api/v1/orders/{order_number}/paypal-capture`. Creation returns the SDK order ID; capture uses the stored provider order ID.
 
 - [ ] Obtain the owner-approved tax approach before implementing `app/tax.py`.
   Pin US/Canada taxable and legitimately zero-tax fixtures with approved expected
@@ -99,7 +103,7 @@ The webhook, synchronous capture and reconciliation paths share this function.
 - [ ] Write failing tests for approval-only and pending capture (no fulfillment),
   wrong payee/order/currency/amount, invalid signature, verification outage,
   duplicate event/capture, and captured payment whose browser never returns.
-- [ ] Implement `/api/phase1/webhooks/paypal` verification using the configured
+- [ ] Implement `/api/v1/webhooks/paypal` verification using the configured
   app webhook ID and PayPal verification endpoint. Accept only verified events;
   persist durable event processing with provider/event uniqueness.
 - [ ] Handle approved-order notifications with a durable idempotent capture job.
@@ -168,11 +172,7 @@ and `tests/test_ops_tracking.py`.
   under the existing release approval process. Rollback closes new checkout and
   preserves webhook/reconciliation processing; it does not reopen Square sales.
 
-## Optional follow-up: Pay with Crypto
+## Phase 2 roadmap
 
-- [ ] Confirm merchant approval and supported wallets for Pay with Crypto.
-- [ ] Follow the dedicated Orders crypto flow, including its automatic-capture
-  behavior; verify USD settlement and buyer refund currency with account-specific
-  sandbox/live capabilities. Document buyer-facing refund terms.
-- [ ] Gate independently and test before advertising Bitcoin payments. Do not call
-  it Lightning or make it a dependency of ordinary PayPal/card launch.
+See [ADR-001](../../10_ADR_LIGHTNING_DEFERRED.md) for the fiat acceptance gates
+and the dedicated BMB Cashu wallet and treasury settlement design.

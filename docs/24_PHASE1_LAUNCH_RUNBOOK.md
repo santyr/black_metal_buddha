@@ -1,9 +1,5 @@
 # Phase 1 — Launch Readiness & Production Canary
 
-> **Payment decision updated 2026-10-04:** PayPal replaces Square for the planned launch. PayPal migration is not implemented yet. See [PayPal integration](03_PAYPAL_INTEGRATION.md) and [migration plan](superpowers/plans/2026-10-04-paypal-migration.md).
-
-> The Square-specific details below describe the existing implementation/history, not the new launch target. Replace provider-specific procedures during migration before using them to launch PayPal.
-
 This document is the final software-side launch procedure.
 
 The store is still not authorized for public transactions until the physical-product gate and live canary pass.
@@ -91,8 +87,9 @@ PHASE0_5_APPROVED=true
 PRODUCTION_CATALOG_APPROVED=true
 PRODUCTION_CATALOG_FINGERPRINT=<approved sha256>
 
-SQUARE_ENVIRONMENT=production
-live Square credentials
+PAYPAL_ENVIRONMENT=production
+PAYPAL_CLIENT_ID, PAYPAL_CLIENT_SECRET, PAYPAL_MERCHANT_ID
+PAYPAL_WEBHOOK_ID, PAYPAL_TAX_RATES
 
 PRINTFUL_MODE=production
 PRINTFUL_CONFIRM_ENABLED=true
@@ -111,7 +108,7 @@ The public checkout route remains hidden while the webhook, worker, admin, and c
 
 # 3. Run one controlled live canary
 
-The canary is a **real Square transaction and a real chargeable Printful fulfillment**.
+The canary is a **real PayPal transaction and a real chargeable Printful fulfillment**.
 
 Use the owner/test recipient and one approved SKU.
 
@@ -143,13 +140,18 @@ The command:
 2. validates exact catalog fingerprint
 3. creates a DB order marked `is_canary=true`
 4. obtains current live Printful shipping
-5. creates the live Square checkout
-6. synchronizes Square tax/total
-7. prints the hosted Square checkout URL
+5. applies approved server-side tax configuration
+6. prints a private checkout link for that order
+7. creates the Orders v2 attempt only when the owner chooses payment in that page
+
+Keep the checkout link private. Its URL fragment unlocks that specific order.
+The shipping quotation expires after 15 minutes. Review the printed total
+before paying. Use separate approved canary orders for wallet and signed-out
+card acceptance when both methods require a completed live charge.
 
 Pay the checkout yourself.
 
-Square webhooks then mark the order paid. The worker creates/reuses the Printful draft, verifies costs, and confirms production exactly once.
+The signed PayPal approval webhook queues capture. A verified completed capture marks the order paid. The worker creates/reuses the Printful draft, verifies costs, and confirms production exactly once.
 
 During the canary, public checkout remains off.
 
@@ -167,7 +169,7 @@ python -m app.manage canary-status BMB-...
 
 Exit 0 requires:
 
-- Square payment completed
+- PayPal payment completed
 - Printful confirmation recorded
 - Printful cost known
 - Printful cost <= retail order total
@@ -179,7 +181,7 @@ Exit 2 means the canary is not ready for approval.
 
 Also verify manually:
 
-- Square Dashboard payment
+- PayPal Dashboard payment
 - tax amount
 - shipping amount
 - BMB admin order state
@@ -190,16 +192,22 @@ Also verify manually:
 - tracking email
 - order-status tracking page
 - reconciliation after temporarily simulating/missing a webhook if practical
-- Square refund canary if refund behavior has not already been verified
+- PayPal refund canary if refund behavior has not already been verified
 
 Once fully satisfied:
 
 ```
 PRODUCTION_CANARY_APPROVED=true
 PRODUCTION_CANARY_MODE=false
+PAYPAL_LIVE_CANARY_ORDER=<completed BMB order number>
+PAYPAL_GUEST_CARDS_VERIFIED=true
 ```
 
-Do not mark canary approved merely because payment succeeded.
+Confirm wallet and signed-out hosted card capability in the live merchant's
+controlled test environment before setting `PAYPAL_GUEST_CARDS_VERIFIED`.
+Record the exact webhook URL and verification evidence, Printful billing
+and tracking, and approved tax. Confirm the live webhook registration against
+the [event list](27_PRIVATE_STAGING.md#webhook-subscriptions).
 
 ---
 
@@ -259,7 +267,7 @@ PRODUCTION_CATALOG_APPROVED=true
 PHASE0_5_APPROVED=true
 ```
 
-All other live Square, Printful, SMTP, PostgreSQL, admin, support-contact, and fingerprint prerequisites must also remain configured.
+All other live PayPal, Printful, SMTP, PostgreSQL, admin, support-contact, and fingerprint prerequisites must also remain configured.
 
 Restart:
 
@@ -345,3 +353,14 @@ PRINTFUL_MODE=disabled
 Restart the worker.
 
 Do not delete provider/order records during an incident.
+
+
+## PayPal rollback
+
+Close new checkout via `PHASE1_API_ENABLED=false` and
+`PRODUCTION_CHECKOUT_ENABLED=false`. Keep the PayPal-aware web service,
+migration, registered endpoint, worker, reconciliation and order status
+available for in-flight work. Preserve historical Square webhook and refund
+access until legacy activity is reconciled. Revert to a pre-PayPal release only
+after resolving every in-flight PayPal attempt, capture and refund or retaining
+a compatible handler and worker for those records.

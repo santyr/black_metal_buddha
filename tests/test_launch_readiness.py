@@ -58,6 +58,12 @@ def settings(**overrides):
         public_base_url="https://blackmetalbuddha.com",
         database_url="postgresql+psycopg://example",
         phase1_api_enabled=False,
+        paypal_environment="production",
+        paypal_client_id="client",
+        paypal_client_secret="secret",
+        paypal_merchant_id="merchant",
+        paypal_webhook_id="webhook",
+        paypal_tax_rates='{"US-CO":{"basis_points":725,"tax_shipping":true}}',
         square_environment="production",
         square_api_version="2026-09-16",
         square_access_token="sq",
@@ -177,3 +183,9 @@ def test_invalid_catalog_import_rolls_back_atomically():
         with pytest.raises(ValueError):
             import_catalog_manifest(db, manifest, apply=True)
         assert db.query(ProductVariant).count() == 0
+
+def test_public_production_requires_paypal_card_and_canary_evidence():
+    cfg = settings(phase1_api_enabled=True, production_checkout_enabled=True,
+                   production_canary_approved=True, production_canary_mode=False)
+    with pytest.raises(ValueError, match="PAYPAL_GUEST_CARDS_VERIFIED.*PAYPAL_LIVE_CANARY_ORDER"):
+        cfg.validate_safety()

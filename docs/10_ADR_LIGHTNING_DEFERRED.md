@@ -1,28 +1,29 @@
-# ADR-001 — Lightning Deferred Until Automated USD Settlement Is Available
+# ADR-001 — Phase 2 Lightning checkout after fiat launch
 
-**Status:** Accepted; amended 2026-10-04 to replace the Square-specific dependency.
-**Original date:** 2026-09-17
+**Status:** Accepted roadmap. Implementation deferred.
 
-## Decision
+## Entry criteria
 
-PayPal is the planned payment provider. Lightning remains outside the launch
-scope. Do not add LNbits, Strike, Core Lightning, BTCPay or another processor as
-part of the PayPal migration. Reopening this ADR requires a separate decision.
+Start only after public PayPal checkout is live, production wallet and signed-out
+guest cards work, a paid shirt has reached Printful with supplier billing and
+tracking reconciled, and routine orders run automatically.
 
-## Revisit criteria
+## Customer payment and fulfillment
 
-An approved provider must offer a documented online Lightning checkout API,
-reliable order correlation and server-verifiable payment status, and automatic
-USD settlement without manual BTC conversion before Printful fulfillment.
+Show the same authoritative USD total, an expiring sats quote, a mobile **Open
+wallet** action, a desktop QR code and a copyable invoice. Use a dedicated BMB
+Cashu wallet on the existing Breez/Spark-backed mint. A verified paid mint quote
+and durable claim of BMB's proofs release the order through the same fulfillment
+workflow with the same duplicate and cost protections. Persist quote expiration
+and reconcile late payments and interrupted proof claims.
 
-PayPal's documented Pay with Crypto supports Bitcoin-funded payments with USD
-settlement, but this does not establish native Lightning invoice or LNURL support.
-Do not label that checkout as Lightning or assume arbitrary Lightning wallets work.
+## Treasury settlement
 
-Optional Pay with Crypto is a later, separately gated enhancement after merchant
-eligibility and actual wallet, settlement and refund behavior are validated.
-It is not a launch requirement. See [PayPal integration](03_PAYPAL_INTEGRATION.md).
+Use only BMB's own proofs to pay a Breez bridge invoice for native USDC on Base
+delivered to the store's Coinbase Business deposit address. Coinbase converts to
+USD and sends ACH to the business bank linked to PayPal. PayPal funds Printful.
+Keep a fulfillment reserve to cover settlement delays and reconcile the bridge,
+refunds, Coinbase credit, conversion, and USD payout separately from order payment.
 
-A possible future Lightning discount remains unapproved for implementation and
-must be calculated server-side if later adopted. No Lightning option is shown
-until the criteria above and a new acceptance test pass.
+Verify merchant and service eligibility, quote economics and a controlled test
+transfer in Phase 2 before relying on this path. Phase 1 changes this roadmap only.

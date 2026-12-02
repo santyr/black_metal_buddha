@@ -27,6 +27,8 @@ from .models import (
     Refund,
 )
 from .ops import build_attention_report
+from .payments.paypal import PayPalClient
+from .paypal_checkout import reconcile_payment
 from .payments.square import SquareClient
 from .reconcile import reconcile_printful_order, reconcile_square_order
 from .refunds import RefundError, request_refund
@@ -182,9 +184,9 @@ def order_detail(
     ).all()
     payment_events = session.scalars(
         select(PaymentEvent)
-        .where(PaymentEvent.provider_payment_id == order.square_payment_id)
+        .where(PaymentEvent.provider_payment_id == (order.paypal_capture_id or order.square_payment_id))
         .order_by(PaymentEvent.processed_at.desc())
-    ).all() if order.square_payment_id else []
+    ).all() if (order.paypal_capture_id or order.square_payment_id) else []
     fulfillment_events = session.scalars(
         select(FulfillmentEvent)
         .where(FulfillmentEvent.provider_order_id == order.printful_order_id)
@@ -231,7 +233,11 @@ async def reconcile_order_action(
 
     results: dict[str, str] = {}
     try:
-        if order.square_order_id and settings.square_access_token:
+        if order.paypal_order_id and settings.paypal_configured:
+            completed = reconcile_payment(session, order, PayPalClient(settings), capture_approved=True)
+            session.commit()
+            results["paypal"] = "Capture verified" if completed else order.payment_state
+        elif order.square_order_id and settings.square_access_token:
             results["square"] = reconcile_square_order(session, order, client=SquareClient())
         if order.payment_state == "COMPLETED" and settings.printful_token and settings.printful_mode != "disabled":
             results["printful"] = reconcile_printful_order(session, order, client=PrintfulClient())
@@ -315,7 +321,7 @@ async def refund_action(
             order,
             amount_cents=amount_cents,
             reason=reason,
-            client=SquareClient(),
+            client=PayPalClient(settings) if order.paypal_capture_id else SquareClient(),
         )
         record_audit(
             session,
@@ -324,7 +330,7 @@ async def refund_action(
             object_type="order",
             object_id=order.order_number,
             details={
-                "refund_id": refund.square_refund_id,
+                "refund_id": refund.paypal_refund_id or refund.square_refund_id,
                 "amount_cents": refund.amount_cents,
                 "status": refund.status,
             },

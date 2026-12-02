@@ -1635,3 +1635,15 @@ textarea {
 .hero-copy .hero-frame,
 .masthead-logo,
 .footer-logo { mix-blend-mode: screen; }
+
+.paypal-card-field {
+  height: 3rem;
+  margin-block: .6rem;
+  background: #fff;
+  color: #111;
+}
+
+.checkout-summary [data-guest-card] {
+  min-width: 0;
+  margin: 1rem 0;
+}

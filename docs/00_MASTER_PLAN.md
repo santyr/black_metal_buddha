@@ -31,11 +31,11 @@ USD proceeds to fund fulfillment. It does not guarantee immediate availability:
 held payments cannot fund Printful, and the Printful billing agreement and backup
 funding must be checked.
 
-The repository currently implements Square. This is an approved plan change,
-not a completed code migration. PayPal implementation and a new live canary are
-required before public checkout opens.
+The repository implements PayPal for new checkout and retains Square for
+historical transactions. Before public checkout opens, validate sandbox wallet,
+guest card and app events, and complete the controlled live canary.
 
-### Planned flow
+### Fiat checkout flow
 
 1. BMB validates the cart, recipient, live Printful shipping and approved tax rules.
 2. BMB persists a priced order and creates a PayPal Orders v2 order.
@@ -116,7 +116,12 @@ tracking
 
 with no manual copying of order data.
 
-## Phase 2 — additional channels
+## Phase 2 payments — Lightning
+
+See [ADR-001](10_ADR_LIGHTNING_DEFERRED.md) for the dedicated BMB Cashu wallet,
+settlement and launch criteria.
+
+## Additional sales channels
 
 After Phase 1 is stable, add marketplaces/ecommerce platforms supported by Printful.
 

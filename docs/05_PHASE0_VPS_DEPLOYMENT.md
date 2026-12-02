@@ -1,6 +1,6 @@
 # Phase 0 — VPS Deployment
 
-> **Payment decision updated 2026-10-04:** PayPal replaces Square for the planned launch. PayPal migration is not implemented yet. See [PayPal integration](03_PAYPAL_INTEGRATION.md) and [migration plan](superpowers/plans/2026-10-04-paypal-migration.md).
+> **Payment decision updated 2026-10-04:** PayPal is the new checkout path. Sandbox and live verification are tracked in the migration checklist. See [PayPal integration](03_PAYPAL_INTEGRATION.md) and [migration plan](superpowers/plans/2026-10-04-paypal-migration.md).
 
 
 ## Domain
