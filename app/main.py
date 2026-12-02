@@ -95,15 +95,17 @@ async def security_headers(request: Request, call_next):
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
     paypal_sources = ""
     paypal_frames = ""
+    paypal_fonts = ""
     if request.url.path in {"/checkout", "/checkout/canary"} and phase1_settings.paypal_configured:
-        paypal_sources = " https://paypal.com https://*.paypal.com https://*.paypalobjects.com"
+        paypal_sources = " https://paypal.com https://*.paypal.com https://*.paypalobjects.com https://venmo.com https://*.venmo.com"
         paypal_frames = f"frame-src{paypal_sources}; "
+        paypal_fonts = "font-src 'self' https://*.paypalobjects.com; "
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; "
         f"img-src 'self' data:{paypal_sources}; "
         f"style-src 'self'{paypal_sources}; "
         f"script-src 'self' 'nonce-{nonce}'{paypal_sources}; "
-        f"connect-src 'self'{paypal_sources}; {paypal_frames}"
+        f"connect-src 'self'{paypal_sources}; {paypal_frames}{paypal_fonts}"
         "base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
     )
 

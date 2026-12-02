@@ -43,18 +43,21 @@ def price_order(session, order, config):
     session.commit()
 
 
-def start_order(session, order, client, expected_total):
+def start_order(session, order, client, expected_total, *, flow="wallet"):
     lock_order(session, order)
     if order.square_order_id or order.square_payment_link_id or order.order_state != "PENDING_PAYMENT":
         raise OrderError("Order cannot start payment")
     if expected_total != order.total_cents:
         raise OrderError("The order total changed. Review the current quote.")
+    if order.paypal_flow and order.paypal_flow != flow:
+        raise OrderError("This payment attempt already uses a different method. Return to your cart to start a new checkout.")
     if not order.paypal_create_key:
         if not shipping_quote_is_fresh(order) or order.currency != "USD":
             raise OrderError("Request a fresh USD shipping quote")
         validate_pending_catalog(session, order)
         if calculate_tax_cents(order, client.config) != order.tax_cents:
             raise OrderError("Tax changed. Review a fresh quote.")
+        order.paypal_flow = flow
         order.paypal_create_key = str(uuid4())
         order.paypal_capture_key = str(uuid4())
         order.paypal_started_at = datetime.now(timezone.utc)
@@ -91,6 +94,8 @@ def reconcile_payment(session, order, client, *, capture_approved=False):
         if not order.paypal_capture_key:
             raise OrderError("PayPal capture request ID missing")
         card = (remote.get("payment_source") or {}).get("card") or {}
+        if order.paypal_flow == "card" and not card:
+            raise OrderError("PayPal did not return the approved card source")
         authentication = card.get("authentication_result") or {}
         liability_shift = authentication.get("liability_shift")
         three_ds = authentication.get("three_d_secure") or {}

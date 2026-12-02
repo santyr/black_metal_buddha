@@ -6,7 +6,7 @@ No orders or payments are created. Run from the repo root with PYTHONPATH=.
 import argparse
 import json
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 from starlette.requests import Request
 
 from app.main import page_context, templates
@@ -82,7 +82,7 @@ with sync_playwright() as p:
         elif path.endswith('/paypal-token'):
             data = {'clientToken': 'browser-fixture'}
         elif path.endswith('/paypal-checkout'):
-            assert route.request.url.endswith('total_cents=7590')
+            assert 'total_cents=7590&flow=' in route.request.url
             data = {'orderId': 'PAYPAL-AUDIT'}
         elif path.endswith('/paypal-capture'):
             assert route.request.url.endswith('paypal_order_id=PAYPAL-AUDIT')
@@ -125,11 +125,15 @@ with sync_playwright() as p:
     page.get_by_role('textbox', name='Card number').focus()
     page.keyboard.press('Tab')
     assert page.get_by_role('textbox', name='Expiry (MM/YY)').evaluate('(el) => el === document.activeElement')
-    page.locator('[data-pay-card]').press('Enter')
+    pay_card = page.locator('[data-pay-card]')
+    expect(pay_card).to_be_enabled()
+    pay_card.press('Enter')
+    page.get_by_text('Card authentication canceled.', exact=False).wait_for()
+    expect(pay_card).to_be_enabled()
+    pay_card.press('Enter')
     page.get_by_text('Card payment did not complete.', exact=False).wait_for()
-    page.locator('[data-pay-card]').press('Enter')
-    page.get_by_text('Card payment did not complete.', exact=False).wait_for()
-    page.locator('[data-pay-card]').press('Enter')
+    expect(pay_card).to_be_enabled()
+    pay_card.press('Enter')
     page.wait_for_url('**/orders/BMB-AUDIT')
     assert not errors, errors
     browser.close()

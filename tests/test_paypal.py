@@ -77,3 +77,71 @@ def test_invalid_order_or_card_auth_cannot_capture(invalid):
     session.rollback()
     assert order.payment_state == "PENDING"
     assert list(session.scalars(select(Job))) == []
+
+
+@pytest.mark.parametrize(("environment", "verification"), [
+    ("sandbox", "SCA_ALWAYS"),
+    ("production", "SCA_WHEN_REQUIRED"),
+])
+def test_card_order_uses_documented_sca_and_fixed_address(monkeypatch, environment, verification):
+    session, order, _ = make_order()
+    order.paypal_flow = "card"
+    session.commit()
+    client = paypal.PayPalClient(replace(settings, paypal_environment=environment, paypal_merchant_id="merchant"))
+
+    def request(method, path, *, request_id, body):
+        assert (method, path, request_id) == ("POST", "/v2/checkout/orders", "create-key")
+        assert body["payment_source"]["card"]["attributes"]["verification"]["method"] == verification
+        assert body["payment_source"]["card"]["experience_context"]["return_url"].endswith(order.order_number)
+        assert body["application_context"]["shipping_preference"] == "SET_PROVIDED_ADDRESS"
+        unit, = body["purchase_units"]
+        assert unit["reference_id"] == order.order_number
+        assert unit["payee"] == {"merchant_id": "merchant"}
+        assert unit["amount"]["value"] == "37.00"
+        assert unit["shipping"]["address"]["country_code"] == "US"
+        return {"id": "PAYPAL"}
+
+    monkeypatch.setattr(client, "_request", request)
+    assert client.create_order(order, request_id="create-key") == {"id": "PAYPAL"}
+
+
+def test_approved_order_job_captures_without_buyer_return(monkeypatch):
+    from app import jobs
+
+    session, order, job = make_order()
+    order.paypal_order_id = "ORDER"
+    order.paypal_capture_key = "capture-key"
+    order.paypal_started_at = datetime.now(timezone.utc)
+    order.payment_state = "PENDING"
+    order.order_state = "PENDING_PAYMENT"
+    job.job_type = "CAPTURE_PAYPAL_ORDER"
+    session.commit()
+
+    class Provider:
+        config = SimpleNamespace(paypal_merchant_id="merchant")
+        captured = False
+
+        def get_order(self, order_id):
+            return {
+                "id": order_id, "intent": "CAPTURE", "status": "COMPLETED" if self.captured else "APPROVED",
+                "purchase_units": [{
+                    "reference_id": order.order_number, "payee": {"merchant_id": "merchant"},
+                    "amount": paypal.money(order.total_cents),
+                    "payments": {"captures": [] if not self.captured else [{
+                        "id": "CAPTURE", "status": "COMPLETED", "amount": paypal.money(order.total_cents),
+                    }]},
+                }],
+            }
+
+        def capture_order(self, order_id, *, request_id):
+            assert order_id == "ORDER" and request_id == "capture-key"
+            assert not self.captured
+            self.captured = True
+
+    provider = Provider()
+    monkeypatch.setattr(jobs, "PayPalClient", lambda _: provider)
+    assert jobs.process_pending_jobs(session) == 1
+    assert order.payment_state == "COMPLETED"
+    assert order.paypal_capture_id == "CAPTURE"
+    assert job.state == "COMPLETED"
+    assert session.query(Job).filter_by(job_type="SUBMIT_PRINTFUL_ORDER").count() == 1

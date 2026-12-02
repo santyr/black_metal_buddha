@@ -62,7 +62,7 @@ class PayPalClient:
             "tax_total": money(order.tax_cents),
             "discount": money(order.discount_cents),
         }
-        return self._request("POST", "/v2/checkout/orders", request_id=request_id, body={
+        payload = {
             "intent": "CAPTURE",
             "purchase_units": [{
                 "reference_id": order.order_number,
@@ -72,7 +72,18 @@ class PayPalClient:
                 "shipping": {"name": {"full_name": order.customer_name}, "address": address},
             }],
             "application_context": {"shipping_preference": "SET_PROVIDED_ADDRESS"},
-        })
+        }
+        if order.paypal_flow == "card":
+            status_url = f"{self.config.public_base_url}/orders/{order.order_number}"
+            payload["payment_source"] = {"card": {
+                "attributes": {"verification": {"method": (
+                    "SCA_ALWAYS" if self.config.paypal_environment == "sandbox" else "SCA_WHEN_REQUIRED"
+                )}},
+                "experience_context": {
+                    "return_url": status_url, "cancel_url": status_url,
+                },
+            }}
+        return self._request("POST", "/v2/checkout/orders", request_id=request_id, body=payload)
 
     def get_order(self, order_id):
         return self._request("GET", "/v2/checkout/orders/" + quote(order_id, safe="") + "?fields=payment_source")

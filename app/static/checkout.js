@@ -237,12 +237,12 @@
     priceButton.disabled = busy || attemptStarted;
   }
 
-  async function createPayment() {
+  async function createPayment(flow) {
     if (!canary && JSON.stringify(window.BMBCart.read()) !== JSON.stringify(cart)) {
       throw new Error('Your cart changed. Reload checkout for a fresh quote.');
     }
     attemptStarted = true;
-    const checkout = await post('/paypal-checkout?total_cents=' + frozenTotal);
+    const checkout = await post('/paypal-checkout?total_cents=' + frozenTotal + '&flow=' + flow);
     return {orderId: checkout.orderId};
   }
 
@@ -356,7 +356,7 @@
       if (!walletSession || paymentBusy || frozenTotal === null) return;
       setPaymentBusy(true);
       try {
-        await walletSession.start({presentationMode: 'auto'}, createPayment());
+        await walletSession.start({presentationMode: 'auto'}, createPayment('wallet'));
       } catch (error) {
         setStatus(error.message || 'PayPal could not complete checkout. Your cart is saved.', true);
       } finally {
@@ -374,16 +374,18 @@
     }
     setPaymentBusy(true);
     try {
-      const {orderId} = await createPayment();
+      const {orderId} = await createPayment('card');
       const {state, data} = await cardSession.submit(orderId, {
         billingAddress: {postalCode: billingPostal.value.trim()}
       });
       if (state === 'succeeded' && String(data.liabilityShift || '').toUpperCase() !== 'UNKNOWN') {
         await completePayment(data.orderId);
+      } else if (state === 'canceled') {
+        setStatus('Card authentication canceled. Your cart is saved.');
       } else if (state === 'pending') {
         window.location.assign('/orders/' + encodeURIComponent(orderNumber));
       } else {
-        setStatus('Card payment did not complete. Check your card details or use an available PayPal option.', true);
+        setStatus('Card payment did not complete. Check your card details and try again.', true);
       }
     } catch (error) {
       setStatus(error.message || 'Card checkout could not complete. Your cart is saved.', true);

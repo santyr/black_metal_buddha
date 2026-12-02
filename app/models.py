@@ -85,6 +85,7 @@ class Order(Base):
     fulfillment_state: Mapped[str] = mapped_column(String(32), default="NOT_STARTED")
     order_state: Mapped[str] = mapped_column(String(32), default="PENDING_PAYMENT")
     is_canary: Mapped[bool] = mapped_column(Boolean, default=False)
+    paypal_flow: Mapped[str | None] = mapped_column(String(16))
     paypal_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     paypal_order_id: Mapped[str | None] = mapped_column(String(128), unique=True, nullable=True)
     paypal_capture_id: Mapped[str | None] = mapped_column(String(128), unique=True, nullable=True)

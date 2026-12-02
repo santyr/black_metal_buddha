@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import datetime, timezone
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 import httpx
@@ -287,10 +288,10 @@ def paypal_token(order_number: str, request: Request, session: Session = Depends
 
 @router.post("/orders/{order_number}/paypal-checkout")
 def paypal_checkout(order_number: str, total_cents: int, request: Request,
-                    session: Session = Depends(db_session)):
+                    flow: Literal["wallet", "card"] = "wallet", session: Session = Depends(db_session)):
     order = _paypal_guest_order(session, request, order_number)
     try:
-        return {"orderId": start_order(session, order, PayPalClient(settings), total_cents)}
+        return {"orderId": start_order(session, order, PayPalClient(settings), total_cents, flow=flow)}
     except OrderError as exc:
         raise HTTPException(409, str(exc)) from exc
     except httpx.HTTPError as exc:

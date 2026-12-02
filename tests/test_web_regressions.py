@@ -143,6 +143,7 @@ def test_checkout_api_uses_catalog_prices_and_reuses_checkout(monkeypatch):
                 assert checkout.status_code == 200, checkout.text
                 assert checkout.json()['orderId'] == 'PP-1'
             assert Payments.calls == 1
+            assert client.post(path + '/paypal-checkout?total_cents=7590&flow=card').status_code == 409
             assert client.post(path + '/shipping', json={'shipping': 'STANDARD'}).status_code == 409
 
             approved = {'id': 'APPROVED', 'event_type': 'CHECKOUT.ORDER.APPROVED',
@@ -162,6 +163,12 @@ def test_checkout_api_uses_catalog_prices_and_reuses_checkout(monkeypatch):
                      'resource': {'id': 'PAY-1', 'supplementary_data': {'related_ids': {'order_id': 'PP-1'}}}}
             assert client.post('/api/v1/webhooks/paypal', json=event, headers=headers).status_code == 200
             assert client.post('/api/v1/webhooks/paypal', json=event, headers=headers).json()['duplicate']
+            reversal = {**event, 'id': 'REVERSAL', 'event_type': 'PAYMENT.CAPTURE.REVERSED'}
+            assert client.post('/api/v1/webhooks/paypal', json=reversal, headers=headers).status_code == 200
+            late = {**event, 'id': 'LATE-PENDING', 'event_type': 'PAYMENT.CAPTURE.PENDING'}
+            assert client.post('/api/v1/webhooks/paypal', json=late, headers=headers).status_code == 200
+            assert client.get(path).json()['payment_state'] == 'REVERSED'
+
             with Session() as session:
                 assert session.query(Job).filter_by(job_type='SUBMIT_PRINTFUL_ORDER').count() == 1
                 assert session.query(Order).one().paypal_capture_id == 'PAY-1'

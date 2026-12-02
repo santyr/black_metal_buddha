@@ -27,7 +27,9 @@ implementation, staging and live evidence.
   snapshot. Persist the provider order ID and operation keys.
 - Render one section beneath the final USD total using PayPal JavaScript SDK
   v6. Check wallet and `advanced_cards` eligibility independently. Guest entry
-  uses hosted card fields and the SDK's issuer-authentication flow. PayPal
+  uses hosted card fields and the SDK's issuer-authentication flow. A durable
+  card attempt requests SCA always in sandbox and when required in production.
+  PayPal
   Account Optional alone does not establish eligibility.
 - Buyer approval/return is not payment. Capture through the server, using the stored
   PayPal order ID and a persistent request ID. An authenticated return may initiate

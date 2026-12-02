@@ -15,6 +15,7 @@ COLUMNS = {
 
 
 def upgrade():
+    op.add_column("orders", sa.Column("paypal_flow", sa.String(16)))
     op.add_column("orders", sa.Column("paypal_started_at", sa.DateTime(timezone=True)))
     for table, columns in COLUMNS.items():
         for name in columns:
@@ -34,3 +35,4 @@ def downgrade():
             op.drop_index(f"uq_{table}_{name}", table_name=table)
             op.drop_column(table, name)
     op.drop_column("orders", "paypal_started_at")
+    op.drop_column("orders", "paypal_flow")
