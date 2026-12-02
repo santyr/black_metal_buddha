@@ -213,3 +213,42 @@ def test_calculating_costs_retry_without_confirmation():
         assert order.printful_confirmed_at is None
     finally:
         session.close()
+
+
+def test_billing_failure_holds_paid_order_and_reuses_external_id():
+    class BillingInterrupted(ConfirmablePrintful):
+        lookups = 0
+
+        def get_order_by_external_id(self, external_id):
+            self.lookups += 1
+            return super().get_order_by_external_id(external_id)
+
+        def confirm_order(self, external_id):
+            if self.lookups == 1:
+                raise RuntimeError("Printful billing failed")
+            return super().confirm_order(external_id)
+
+    session, order, job = make_order()
+    order.paypal_capture_id = "CAPTURE"
+    session.commit()
+    provider = BillingInterrupted()
+    process_submit_printful_job(session, job, client=provider, config=config())
+    assert order.order_state == "FULFILLMENT_HOLD"
+    assert order.payment_state == "COMPLETED"
+    assert job.state == "PENDING"
+    process_submit_printful_job(session, job, client=provider, config=config())
+    assert provider.lookups == 2
+    assert order.paypal_capture_id == "CAPTURE"
+    assert order.order_state == "IN_PRODUCTION"
+    assert job.state == "COMPLETED"
+
+
+def test_paypal_staging_simulates_without_calling_printful():
+    session, order, job = make_order()
+    staging = config(app_env="staging", printful_mode="disabled", printful_confirm_enabled=False,
+                     printful_simulate=True, paypal_client_id="test", paypal_client_secret="test",
+                     paypal_merchant_id="test")
+    process_submit_printful_job(session, job, client=object(), config=staging)
+    assert job.state == "COMPLETED"
+    assert order.fulfillment_state == "SIMULATED"
+    assert order.printful_order_id is None

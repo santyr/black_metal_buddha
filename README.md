@@ -6,10 +6,10 @@ Self-hosted storefront and ecommerce backend for blackmetalbuddha.com.
 
 Black Metal Buddha owns its storefront, catalog, cart, order database, payment integration, and Printful fulfillment orchestration.
 
-- **PayPal checkout** is the approved launch payment path (decision: 2026-10-04); migration from the existing Square implementation is pending.
+- **PayPal checkout** is the launch payment path. Square remains available for historical transactions.
 - **Printful** is the launch fulfillment provider.
 - **LNbits and Strike are not dependencies** of this project.
-- **Lightning remains deferred** until an approved provider exposes an official online API that can accept Lightning and automatically settle the merchant side to fiat/USD without manual conversion.
+- **Lightning is deferred until fiat launch acceptance.** See [ADR-001](docs/10_ADR_LIGHTNING_DEFERRED.md).
 
 ## Implementation status
 
@@ -42,14 +42,16 @@ See docs/16_PHASE0_5_SAMPLE_VALIDATION.md.
 
 ### Phase 1 — PayPal + Printful ecommerce
 
-The existing Square-based software is substantially complete, but **PayPal migration is a new launch blocker**. See [the updated integration design](docs/03_PAYPAL_INTEGRATION.md) and [implementation plan](docs/superpowers/plans/2026-10-04-paypal-migration.md). The following describes the existing implementation, not completed PayPal support:
+The Phase 1 code uses PayPal SDK v6 wallet and eligible hosted guest card
+fields and server-side Orders v2. Sandbox proof and the approved live canary
+are outstanding. See [PayPal integration](docs/03_PAYPAL_INTEGRATION.md).
 
 - database-backed sellable variants and prices
 - customer size/quantity cart
 - shipping-address checkout
 - live Printful shipping quotes
-- Square-hosted checkout
-- Square tax synchronization and payment webhooks
+- PayPal wallet and hosted guest card checkout
+- Explicit destination tax rules and verified PayPal webhooks
 - durable orders, jobs, refunds, shipments, and audit logs
 - Printful draft + gated production confirmation
 - exactly-once / external-ID fulfillment protections
@@ -139,7 +141,7 @@ to use Chromium installed by `playwright install chromium`.
 
 - **Phase 0:** storefront — implemented
 - **Phase 0.5:** physical sample approved; Comfort Colors 1717 selected
-- **Phase 1:** PayPal + Printful — migration, tax replacement, sandbox validation and live canary required; existing Square implementation retained until safe cutover
-- **Phase 2:** Printful-supported marketplaces/ecommerce channels
+- **Phase 1:** PayPal + Printful, with separate sandbox validation and live canary
+- **Phase 2 payments:** [Lightning and BMB treasury settlement](docs/10_ADR_LIGHTNING_DEFERRED.md) after fiat acceptance
+- **Marketplaces:** Printful-supported channels have a separate roadmap
 - **Phase 3:** SEO/content/marketing expansion
-- **Future Lightning:** only when an approved provider provides the required automated Lightning-to-fiat API flow

@@ -3,9 +3,19 @@
 The public preview is available. Purchasing opens after the payment,
 fulfillment, customer email and controlled order checks are complete.
 
-## Payment migration required
+## Payment readiness
 
-The owner selected PayPal instead of Square for customer checkout and PayPal for Printful billing on 2026-10-04. The existing code is still Square-based. PayPal migration, replacement tax handling, sandbox capture/refund/webhook validation and a new controlled live order are launch blockers. See [the migration plan](superpowers/plans/2026-10-04-paypal-migration.md). Optional Pay with Crypto is not a launch requirement; Lightning remains deferred. Existing product and email approvals below remain recorded.
+- **Implemented in source:** PayPal wallet and eligible hosted guest card entry,
+  authoritative pricing and capture, app webhook verification, refund and
+  reconciliation paths, and staging fulfillment simulation.
+- **Locally verified:** Automated checkout and recovery tests with mocked providers and a Chromium checkout audit.
+- **Sandbox-tested:** Actual wallet, signed-out hosted card, and verified app
+  event evidence pending credentials and HTTPS ingress.
+- **Live-verified:** Pending production merchant and tax configuration,
+  controlled order authorization and completed canary.
+
+See [the migration checklist](superpowers/plans/2026-10-04-paypal-migration.md)
+and the [Phase 2 Lightning roadmap](10_ADR_LIGHTNING_DEFERRED.md).
 
 ## Approved product decisions
 

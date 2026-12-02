@@ -7,7 +7,7 @@ handoff.
 
 ## Decisions recorded
 
-- On 2026-10-04 the owner selected PayPal instead of Square for customer checkout and PayPal for Printful billing. The application migration is pending; this handoff describes the target setup.
+- On 2026-10-04 the owner selected PayPal instead of Square for customer checkout and PayPal for Printful billing. Phase 1 code requires sandbox proof and a controlled live canary.
 
 - All five published physical samples approved; Black Comfort Colors 1717 selected.
 - Longchenpa — Rest in Illusion, Meditate on Death and Dharma of Decay approved.
@@ -77,30 +77,24 @@ production order in Step 7. Printful draft orders are not a payment sandbox.
 
 ## Step 3 Finish payment readiness and staging
 
-PayPal is the approved provider. Previously supplied Square settings are historical;
-do not request replacement Square credentials for the new launch.
+The owner supplied the Black Metal Buddha Sandbox client ID and seller ID
+and reported Expanded Credit and Debit Card Payments enabled. Configure the
+secret on the staging host with the [sandbox secret helper](../tools/set-paypal-sandbox-secret.sh).
+Provide the private staging HTTPS hostname and scoped Printful quote/catalog
+credentials through the current private handoff.
 
-1. Verify the PayPal Business merchant account and eligibility to accept the intended
-   PayPal/card checkout methods. Confirm the merchant account identity.
-2. Create separate sandbox and live REST apps, with separate buyer/merchant test
-   accounts for sandbox. Store client IDs/secrets privately.
-3. After the PayPal listener is deployed, register its exact HTTPS webhook URL
-   on each environment's app and record each webhook ID. The planned settings are
-   `PAYPAL_ENVIRONMENT` (`sandbox` or `production`), `PAYPAL_CLIENT_ID`,
-   `PAYPAL_CLIENT_SECRET`, `PAYPAL_MERCHANT_ID`, `PAYPAL_WEBHOOK_ID` and
-   `PAYPAL_WEBHOOK_NOTIFICATION_URL`. These settings still need implementation.
-4. Approve the replacement server-side tax approach for USD sales to US/Canada;
-   PayPal Orders does not replace Square tax synchronization automatically.
-5. Printful PayPal setup is already reported complete. Verify its automatic-payment
-   funding preference and backup source during the controlled order; do not assume
-   held customer receipts are spendable or ask to repeat completed account setup.
-6. Keep checkout/fulfillment activation gates closed until the migration and
-   launch checks pass. Optional Pay with Crypto requires separate eligibility,
-   approval and testing and is not needed for the initial launch.
+After ingress is verified, register the exact URL from the deployment operator
+against the sandbox REST app. Save the returned `PAYPAL_WEBHOOK_ID` in the
+staging environment file. See [private staging](27_PRIVATE_STAGING.md) for
+event subscriptions and acceptance checks.
 
-**Provide:** Merchant/card readiness, approved tax approach and secure locations
-of sandbox/live app settings. Do not post secrets. See [PayPal integration](03_PAYPAL_INTEGRATION.md)
-and [implementation plan](superpowers/plans/2026-10-04-paypal-migration.md).
+Before live launch, approve destination tax rules for US and Canada, including
+the taxable shipping treatment and rounding. Confirm Expanded Checkout on the
+live U.S. merchant and validate signed-out hosted card entry. An unavailable live
+card capability blocks public launch. Use separate live credentials and webhook
+ID, and authorize the controlled order only after reviewing its exact USD total
+and anticipated supplier cost. Verify Printful's automatic-payment funding
+preference and backup source during that order.
 
 ## Step 4 Set up email and support
 

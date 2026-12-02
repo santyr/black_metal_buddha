@@ -8,6 +8,9 @@ from sqlalchemy.orm import Session
 from .fulfillment.printful import PrintfulClient
 from .models import Order, Refund
 from .orders import mark_paid_and_enqueue, sync_square_pricing
+from .payments.paypal import PayPalClient
+from .paypal_checkout import reconcile_payment
+from .refunds import apply_paypal_refund
 from .payments.square import SquareClient
 from .refunds import TERMINAL_REFUND_STATES, apply_refund_status, submit_refund_request
 from .shipments import upsert_printful_shipment
@@ -133,6 +136,7 @@ def reconcile_orders(
     session: Session,
     *,
     square_client: SquareClient | None = None,
+    paypal_client: PayPalClient | None = None,
     printful_client: PrintfulClient | None = None,
     limit: int = 100,
 ) -> dict[str, int]:
@@ -145,7 +149,9 @@ def reconcile_orders(
         "printful_errors": 0,
     }
 
-    if square_client is None and printful_client is None:
+    if paypal_client is not None:
+        counts.update(paypal_checked=0, paypal_errors=0)
+    if square_client is None and printful_client is None and paypal_client is None:
         return counts
     # Rotate through the oldest checked records. Selecting the newest orders
     # every run permanently starves everything outside the first batch.
@@ -154,6 +160,28 @@ def reconcile_orders(
     ).all()
 
     for order in orders:
+        if paypal_client is not None and order.paypal_order_id:
+            try:
+                reconcile_payment(session, order, paypal_client, capture_approved=True)
+                session.commit()
+                counts["paypal_checked"] += 1
+            except Exception:
+                session.rollback()
+                counts["paypal_errors"] += 1
+            refunds = session.scalars(select(Refund).where(
+                Refund.order_id == order.id, Refund.status.not_in(TERMINAL_REFUND_STATES),
+            )).all()
+            for refund in refunds:
+                try:
+                    if refund.paypal_refund_id:
+                        apply_paypal_refund(session, order, paypal_client.get_refund(refund.paypal_refund_id), refund)
+                    elif refund.status == "REQUESTED":
+                        submit_refund_request(session, refund, order, client=paypal_client)
+                    counts["refunds_checked"] += 1
+                except Exception:
+                    session.rollback()
+                    counts["refund_errors"] += 1
+
         if square_client is not None and order.square_order_id:
             try:
                 reconcile_square_order(session, order, client=square_client)
@@ -162,7 +190,7 @@ def reconcile_orders(
                 session.rollback()
                 counts["square_errors"] += 1
 
-        if square_client is not None:
+        if square_client is not None and order.square_payment_id:
             refunds = session.scalars(
                 select(Refund).where(
                     Refund.order_id == order.id,

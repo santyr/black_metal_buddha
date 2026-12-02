@@ -78,7 +78,7 @@ def build_attention_report(
         add(
             "failed_refund",
             order_numbers.get(refund.order_id, refund.order_id),
-            refund.square_refund_id or f"Request {refund.idempotency_key}",
+            refund.paypal_refund_id or refund.square_refund_id or f"Request {refund.idempotency_key}",
         )
     for shipment in returned_shipments:
         add(

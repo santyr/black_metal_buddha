@@ -122,13 +122,12 @@ def create_order(session: Session, data: CreateOrderIn, *, is_canary: bool = Fal
 
 
 def validate_pending_catalog(session: Session, order: Order) -> None:
-    if not settings.printful_catalog_sync_enabled:
-        return
-    from .printful_catalog import CatalogSyncError, require_current_catalog
-    try:
-        require_current_catalog(session)
-    except CatalogSyncError as exc:
-        raise OrderError(str(exc)) from None
+    if settings.printful_catalog_sync_enabled:
+        from .printful_catalog import CatalogSyncError, require_current_catalog
+        try:
+            require_current_catalog(session)
+        except CatalogSyncError as exc:
+            raise OrderError(str(exc)) from None
     for item in order.items:
         variant = session.get(ProductVariant, item.product_variant_id)
         if (variant is None or not variant.active or not variant.sellable or
@@ -166,8 +165,8 @@ def set_shipping_rate(
     shipping_cents: int,
     currency: str,
 ) -> None:
-    if order.square_payment_link_id:
-        raise OrderError("Shipping cannot change after Square checkout is created")
+    if order.square_payment_link_id or order.paypal_create_key:
+        raise OrderError("Shipping cannot change after a payment attempt starts")
     if currency != order.currency:
         raise OrderError("Shipping quote currency mismatch")
     if shipping_cents < 0:

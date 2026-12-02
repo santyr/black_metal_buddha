@@ -22,10 +22,9 @@ from .ops import build_attention_report
 from .orders import (
     create_order,
     set_shipping_rate,
-    set_square_checkout,
-    sync_square_pricing,
-    validate_pending_catalog,
 )
+from .payments.paypal import PayPalClient
+from .paypal_checkout import price_order, reconcile_payment, start_order, validate_order
 from .payments.square import SquareClient
 from .reconcile import reconcile_orders, reconcile_printful_order, reconcile_square_order
 from .refunds import request_refund
@@ -87,13 +86,15 @@ def reconcile(_: argparse.Namespace) -> None:
     if settings.printful_mode != "disabled" and settings.printful_token:
         printful = PrintfulClient()
 
-    if square is None and printful is None:
+    paypal = PayPalClient(settings) if settings.paypal_configured else None
+    if square is None and printful is None and paypal is None:
         raise SystemExit("No configured provider is available for reconciliation.")
 
     with SessionLocal() as session:
         counts = reconcile_orders(
             session,
             square_client=square,
+            paypal_client=paypal,
             printful_client=printful,
         )
     print(counts)
@@ -146,18 +147,18 @@ def create_checkout_from_cli(args: argparse.Namespace, *, is_canary: bool) -> Or
             currency=selected["currency"],
         )
 
-        square = SquareClient()
-        validate_pending_catalog(session, order)
-        link = square.create_payment_link(order)
-        square_order = square.get_order(link["order_id"])
-        sync_square_pricing(session, order, square_order)
-        set_square_checkout(
-            session,
-            order,
-            payment_link_id=link["id"],
-            square_order_id=link["order_id"],
-            checkout_url=link["url"],
-        )
+        price_order(session, order, settings)
+        if is_canary:
+            approval_url = f"{settings.public_base_url}/checkout/canary#{order.id}"
+        else:
+            paypal = PayPalClient(settings)
+            paypal_order_id = start_order(session, order, paypal, order.total_cents)
+            remote = paypal.get_order(paypal_order_id)
+            validate_order(order, remote, settings.paypal_merchant_id)
+            approval_url = next((link["href"] for link in remote.get("links", [])
+                                 if link.get("rel") in {"approve", "payer-action"}), None)
+            if not approval_url:
+                raise SystemExit("PayPal did not return a hosted approval link")
 
         print(f"Order: {order.order_number}")
         print(f"Mode: {'LIVE PRODUCTION CANARY' if is_canary else 'SANDBOX'}")
@@ -166,15 +167,15 @@ def create_checkout_from_cli(args: argparse.Namespace, *, is_canary: bool) -> Or
             f"Shipping: {order.currency} {order.shipping_cents / 100:.2f} "
             f"({order.shipping_method})"
         )
-        print(f"Square tax: {order.currency} {order.tax_cents / 100:.2f}")
+        print(f"Tax: {order.currency} {order.tax_cents / 100:.2f}")
         print(f"Total: {order.currency} {order.total_cents / 100:.2f}")
-        print(f"Checkout: {order.square_checkout_url}")
+        print(f"Checkout: {approval_url}")
         return order
 
 
 def sandbox_checkout(args: argparse.Namespace) -> None:
-    if settings.app_env == "production" or settings.square_environment != "sandbox":
-        raise SystemExit("sandbox-checkout requires APP_ENV != production and Square sandbox")
+    if settings.app_env == "production" or settings.paypal_environment != "sandbox":
+        raise SystemExit("sandbox-checkout requires APP_ENV != production and PayPal sandbox")
     if not settings.printful_token:
         raise SystemExit("PRINTFUL_TOKEN is required to quote shipping")
     create_checkout_from_cli(args, is_canary=False)
@@ -184,13 +185,13 @@ def production_canary(args: argparse.Namespace) -> None:
     if not args.i_understand_this_is_live:
         raise SystemExit(
             "Refusing live canary. Re-run with --i-understand-this-is-live "
-            "only when a real Square charge and Printful fulfillment are intended."
+            "only when a real PayPal charge and Printful fulfillment are intended."
         )
     settings.validate_canary_safety()
     order = create_checkout_from_cli(args, is_canary=True)
     print()
     print("LIVE CANARY CREATED.")
-    print("Pay the Square checkout yourself, then allow the worker/reconciliation timer to run.")
+    print("Use the private canary link after reviewing the total. The quote expires after 15 minutes.")
     print(f"Check with: python -m app.manage canary-status {order.order_number}")
 
 
@@ -202,7 +203,10 @@ def canary_status(args: argparse.Namespace) -> None:
         if not order.is_canary:
             raise SystemExit("Refusing: order is not marked as a canary")
 
-        if order.square_order_id and settings.square_access_token:
+        if order.paypal_order_id and settings.paypal_configured:
+            reconcile_payment(session, order, PayPalClient(settings), capture_approved=True)
+            session.commit()
+        elif order.square_order_id and settings.square_access_token:
             reconcile_square_order(session, order, client=SquareClient())
         if order.payment_state == "COMPLETED" and settings.printful_token:
             reconcile_printful_order(session, order, client=PrintfulClient())
@@ -212,7 +216,7 @@ def canary_status(args: argparse.Namespace) -> None:
         email_jobs = [job for job in jobs if job.job_type == "SEND_ORDER_CONFIRMATION"]
 
         checks = {
-            "payment_completed": order.payment_state == "COMPLETED",
+            "paypal_payment_completed": bool(order.paypal_capture_id and order.payment_state == "COMPLETED"),
             "printful_confirmed": order.printful_confirmed_at is not None,
             "printful_cost_known": order.printful_cost_cents is not None,
             "printful_cost_within_retail": (
@@ -243,7 +247,7 @@ def canary_status(args: argparse.Namespace) -> None:
 
 
 def refund_order(args: argparse.Namespace) -> None:
-    if settings.square_environment != "sandbox":
+    if settings.app_env == "production" or settings.paypal_environment != "sandbox":
         raise SystemExit("refund-order is sandbox-only; use the gated admin UI in production")
 
     with SessionLocal() as session:
@@ -256,10 +260,10 @@ def refund_order(args: argparse.Namespace) -> None:
             order,
             amount_cents=args.amount_cents,
             reason=args.reason,
-            client=SquareClient(),
+            client=PayPalClient(settings) if order.paypal_capture_id else SquareClient(),
         )
         print(
-            refund.square_refund_id,
+            refund.paypal_refund_id or refund.square_refund_id,
             refund.status,
             f"{refund.currency} {refund.amount_cents / 100:.2f}",
         )

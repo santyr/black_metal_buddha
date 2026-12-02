@@ -1,6 +1,7 @@
 (async () => {
   const app = document.querySelector('[data-checkout-app]');
-  if (!app || !window.BMBCart || !window.BMBCart.phase1) return;
+  const canary = app?.hasAttribute('data-checkout-canary');
+  if (!app || !window.BMBCart || (!canary && !window.BMBCart.phase1)) return;
   await window.BMBCart.ready;
 
   const cart = window.BMBCart.read();
@@ -10,12 +11,39 @@
   const shippingEl = app.querySelector('[data-checkout-shipping]');
   const shippingStep = app.querySelector('[data-shipping-step]');
   const shippingRatesEl = app.querySelector('[data-shipping-rates]');
-  const squareButton = app.querySelector('[data-square-button]');
+  const priceButton = app.querySelector('[data-price-button]');
+  const editAddress = app.querySelector('[data-edit-address]');
+  const payment = app.querySelector('[data-payment]');
+  const wallets = [...app.querySelectorAll('[data-wallet]')];
+  const guestCard = app.querySelector('[data-guest-card]');
+  const payCard = app.querySelector('[data-pay-card]');
+  const availability = app.querySelector('[data-card-availability]');
+  const billingPostal = app.querySelector('#billing-postal');
   const quoteButton = app.querySelector('[data-quote-button]');
   const statusEl = app.querySelector('[data-checkout-status]');
 
   let orderNumber = null;
   let selectedShipping = null;
+  let frozenTotal = null;
+  let paymentBusy = false;
+  let attemptStarted = false;
+  const walletSessions = new Map();
+  let cardSession;
+
+  function orderPath() {
+    return '/api/v1/orders/' + encodeURIComponent(orderNumber);
+  }
+
+  function post(path, data = {}) {
+    return api(orderPath() + path, {method: 'POST', body: JSON.stringify(data)});
+  }
+
+  function chooseShipping() {
+    payment.hidden = true;
+    frozenTotal = null;
+    app.querySelector('[data-checkout-tax]').textContent = 'Calculated next';
+    app.querySelector('[data-checkout-total]').textContent = '—';
+  }
 
   function updateAddressLabels() {
     const canada = form.elements.country_code.value === 'CA';
@@ -120,7 +148,7 @@
   function renderShippingRates(rates) {
     shippingRatesEl.innerHTML = '';
     selectedShipping = null;
-    squareButton.disabled = true;
+    priceButton.disabled = true;
 
     if (!rates.length) {
       const message = document.createElement('p');
@@ -151,15 +179,16 @@
       copy.append(title, detail);
 
       radio.addEventListener('change', () => {
+        chooseShipping();
         selectedShipping = rate;
-        squareButton.disabled = false;
+        priceButton.disabled = false;
         shippingEl.textContent = window.BMBCart.formatMoney(rate.rate_cents, rate.currency);
       });
 
       if (index === 0) {
         radio.checked = true;
         selectedShipping = rate;
-        squareButton.disabled = false;
+        priceButton.disabled = false;
         shippingEl.textContent = window.BMBCart.formatMoney(rate.rate_cents, rate.currency);
       }
 
@@ -190,7 +219,7 @@
       form.querySelectorAll('input, select, button').forEach((control) => {
         control.disabled = true;
       });
-      setStatus('Choose a shipping method, then continue to Square.');
+      setStatus('Choose a shipping method and review your total.');
       shippingStep.scrollIntoView({ behavior: 'smooth', block: 'start' });
     } catch (error) {
       quoteButton.disabled = false;
@@ -198,28 +227,192 @@
     }
   });
 
-  squareButton.addEventListener('click', async () => {
-    if (!orderNumber || !selectedShipping) return;
-    squareButton.disabled = true;
-    setStatus('Preparing secure Square checkout…');
+  function setPaymentBusy(busy) {
+    paymentBusy = busy;
+    payCard.disabled = busy;
+    editAddress.disabled = busy || attemptStarted;
+    shippingRatesEl.querySelectorAll('input').forEach((input) => {
+      input.disabled = busy || attemptStarted;
+    });
+    priceButton.disabled = busy || attemptStarted;
+  }
 
+  async function createPayment(flow) {
+    if (!canary && JSON.stringify(window.BMBCart.read()) !== JSON.stringify(cart)) {
+      throw new Error('Your cart changed. Reload checkout for a fresh quote.');
+    }
+    attemptStarted = true;
+    const checkout = await post('/paypal-checkout?total_cents=' + frozenTotal + '&flow=' + flow);
+    return {orderId: checkout.orderId};
+  }
+
+  async function completePayment(orderId) {
+    try { if (!canary) sessionStorage.setItem('bmb-active-order', orderNumber); } catch (_) { /* Storage is optional. */ }
+    let order;
     try {
-      await api('/api/v1/orders/' + encodeURIComponent(orderNumber) + '/shipping', {
-        method: 'POST',
-        body: JSON.stringify({ shipping: selectedShipping.shipping })
-      });
-      const checkout = await api('/api/v1/orders/' + encodeURIComponent(orderNumber) + '/square-checkout', {
-        method: 'POST',
-        body: '{}'
-      });
-      if (!checkout.square_checkout_url) throw new Error('Square checkout URL was not returned.');
-      try { sessionStorage.setItem('bmb-active-order', orderNumber); } catch (_) { /* Payment must work without browser storage. */ }
-      window.location.assign(checkout.square_checkout_url);
+      order = await post('/paypal-capture?paypal_order_id=' + encodeURIComponent(orderId));
     } catch (error) {
-      squareButton.disabled = false;
-      setStatus(error.message || 'Unable to start Square checkout.', true);
+      setStatus(error.message, true);
+      window.location.assign('/orders/' + encodeURIComponent(orderNumber));
+      return;
+    }
+    if (order.payment_state === 'FAILED') {
+      setStatus('Payment was declined. Your cart is saved. Contact support with your order number if you need help.', true);
+      return;
+    }
+    window.location.assign('/orders/' + encodeURIComponent(orderNumber));
+  }
+
+  async function showPayment() {
+    if (!window.paypal) throw new Error('PayPal could not load. Your cart is saved.');
+    const {clientToken} = await post('/paypal-token');
+    const sdk = await window.paypal.createInstance({
+      clientToken, components: ['paypal-payments', 'venmo-payments', 'card-fields'], pageType: 'checkout'
+    });
+    const methods = await sdk.findEligibleMethods({currencyCode: 'USD'});
+    const callbacks = {
+      onApprove: ({orderId}) => completePayment(orderId),
+      onCancel: () => setStatus('Payment canceled. Your cart is saved.'),
+      onError: () => setStatus('PayPal could not complete payment. Your cart is saved.', true)
+    };
+    const factories = {
+      paypal: 'createPayPalOneTimePaymentSession',
+      paylater: 'createPayLaterOneTimePaymentSession',
+      venmo: 'createVenmoOneTimePaymentSession'
+    };
+    walletSessions.clear();
+    for (const wallet of wallets) {
+      const method = wallet.dataset.wallet;
+      const factory = factories[method];
+      wallet.hidden = true;
+      if (!methods.isEligible(method) || typeof sdk[factory] !== 'function') continue;
+      if (method === 'paylater') {
+        const {productCode, countryCode} = methods.getDetails(method);
+        wallet.productCode = productCode;
+        wallet.countryCode = countryCode;
+      }
+      walletSessions.set(method, sdk[factory](callbacks));
+      wallet.hidden = false;
+    }
+    guestCard.hidden = true;
+    cardSession = null;
+    if (methods.isEligible('advanced_cards')) {
+      try {
+        cardSession = sdk.createCardFieldsOneTimePaymentSession();
+        app.querySelectorAll('[data-card-field]').forEach((container) => {
+          const placeholder = {number: 'Card number', expiry: 'Expiry (MM/YY)', cvv: 'Security code'};
+          container.replaceChildren(cardSession.createCardFieldsComponent({
+            type: container.dataset.cardField,
+            placeholder: placeholder[container.dataset.cardField]
+          }));
+        });
+        guestCard.hidden = false;
+      } catch (_) {
+        cardSession = null;
+      }
+    }
+    availability.textContent = cardSession ? '' : (walletSessions.size
+      ? 'Guest card entry is unavailable for this checkout. You can still use an available option above.'
+      : 'Payment is unavailable for this checkout. Your cart is saved.');
+    payment.hidden = false;
+  }
+
+  editAddress.addEventListener('click', () => {
+    if (attemptStarted || paymentBusy) return;
+    orderNumber = null;
+    shippingStep.hidden = true;
+    shippingEl.textContent = 'Calculated next';
+    chooseShipping();
+    form.querySelectorAll('input, select, button').forEach((control) => { control.disabled = false; });
+    form.elements.address1.focus();
+  });
+
+  priceButton.addEventListener('click', async () => {
+    if (!orderNumber || !selectedShipping || paymentBusy || attemptStarted) return;
+    setPaymentBusy(true);
+    setStatus('Checking shipping and tax…');
+    try {
+      await post('/shipping', {shipping: selectedShipping.shipping});
+      const priced = await post('/paypal-price');
+      frozenTotal = priced.total_cents;
+      for (const [label, field] of [['shipping', 'shipping_cents'], ['tax', 'tax_cents'], ['total', 'total_cents']]) {
+        app.querySelector('[data-checkout-' + label + ']').textContent =
+          window.BMBCart.formatMoney(priced[field], priced.currency);
+      }
+      billingPostal.value = form.elements.postal_code.value;
+      await showPayment();
+      setStatus('');
+      payment.scrollIntoView({block: 'nearest'});
+    } catch (error) {
+      setStatus(error.message || 'Unable to prepare payment.', true);
+    } finally {
+      setPaymentBusy(false);
     }
   });
 
-  renderCartSummary();
+  for (const wallet of wallets) {
+    wallet.addEventListener('click', async () => {
+      const walletSession = walletSessions.get(wallet.dataset.wallet);
+      if (!walletSession || paymentBusy || frozenTotal === null) return;
+      setPaymentBusy(true);
+      try {
+        await walletSession.start({presentationMode: 'auto'}, createPayment('wallet'));
+      } catch (error) {
+        setStatus(error.message || 'PayPal could not complete checkout. Your cart is saved.', true);
+      } finally {
+        setPaymentBusy(false);
+      }
+    });
+  }
+
+  payCard.addEventListener('click', async () => {
+    if (paymentBusy || frozenTotal === null) return;
+    if (!billingPostal.value.trim()) {
+      billingPostal.focus();
+      setStatus('Enter the billing ZIP or postal code for your card.', true);
+      return;
+    }
+    setPaymentBusy(true);
+    try {
+      const {orderId} = await createPayment('card');
+      const {state, data} = await cardSession.submit(orderId, {
+        billingAddress: {postalCode: billingPostal.value.trim()}
+      });
+      if (state === 'succeeded' && String(data.liabilityShift || '').toUpperCase() !== 'UNKNOWN') {
+        await completePayment(data.orderId);
+      } else if (state === 'canceled') {
+        setStatus('Card authentication canceled. Your cart is saved.');
+      } else if (state === 'pending') {
+        window.location.assign('/orders/' + encodeURIComponent(orderNumber));
+      } else {
+        setStatus('Card payment did not complete. Check your card details and try again.', true);
+      }
+    } catch (error) {
+      setStatus(error.message || 'Card checkout could not complete. Your cart is saved.', true);
+    } finally {
+      setPaymentBusy(false);
+    }
+  });
+
+  if (!canary) {
+    renderCartSummary();
+    return;
+  }
+  const token = window.location.hash.slice(1);
+  if (token) window.history.replaceState(null, '', window.location.pathname);
+  try {
+    const order = await api('/api/v1/paypal-canary/session', {
+      method: 'POST', body: JSON.stringify({token})
+    });
+    orderNumber = order.order_number;
+    frozenTotal = order.total_cents;
+    for (const [label, field] of [['subtotal', 'subtotal_cents'], ['shipping', 'shipping_cents'],
+                                  ['tax', 'tax_cents'], ['total', 'total_cents']]) {
+      app.querySelector('[data-checkout-' + label + ']').textContent =
+        window.BMBCart.formatMoney(order[field], order.currency);
+    }
+    await showPayment();
+  } catch (error) {
+    setStatus(error.message || 'Canary checkout unavailable.', true);
+  }
 })();

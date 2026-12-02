@@ -1,65 +1,74 @@
-# Private staging
+# Private PayPal staging
 
-> **Payment decision updated 2026-10-04:** PayPal replaces Square for the planned launch. PayPal migration is not implemented yet. See [PayPal integration](03_PAYPAL_INTEGRATION.md) and [migration plan](superpowers/plans/2026-10-04-paypal-migration.md).
+Use an isolated service account, database and settings. Enable checkout only
+inside the private staging perimeter. Allow PayPal to reach exactly
+`POST /api/v1/webhooks/paypal` over HTTPS without the human staging login. Apply
+the staging TLS hostname to `PUBLIC_BASE_URL`. Keep public checkout closed.
 
-> The Square-specific details below describe the existing implementation/history, not the new launch target. Replace provider-specific procedures during migration before using them to launch PayPal.
+## Secrets and simulation
 
-Staging uses a separate application source snapshot, service account and
-database. It is available privately; production customer data and settings
-are not copied into it. Deployment details and installation records belong
-in the private launch handoff.
+Use `deploy/staging.env.example` as the base for
+`/etc/blackmetalbuddha-staging/staging.env`. Create the separate mode-0600
+credentials file with:
 
-## Shared Printful store
+```bash
+sudo ./tools/set-paypal-sandbox-secret.sh /etc/blackmetalbuddha-staging/paypal-sandbox.env
+```
 
-The owner reports that the current Printful plan allows one store. Staging
-uses the existing store for catalog reads and previews. A second Printful
-store is no longer required.
+The staging service loads both environment files. The helper reads the secret
+from the terminal without echoing it. Put the webhook ID in `staging.env`.
+Create the staging settings directory as root with mode 0700 if it does not
+already exist. Install the `blackmetalbuddha-staging*` systemd units from
+`deploy/systemd`. Enable the staging web and worker services and the staging
+reconciliation timer after populating the private settings.
 
-1. Create a separate store-scoped token restricted to saved product/catalog
-   reads in Printful's Developer Portal. Supply it through the private staging
-   settings, using the existing store ID. Do not reuse the production token.
-2. Enable catalog synchronization only after read-only access is verified.
-   Keep `PRINTFUL_MODE=disabled` and `PRINTFUL_CONFIRM_ENABLED=false`.
-   Catalog synchronization works independently of fulfillment mode.
-3. Do not edit or delete shared products, create or confirm orders, or change
-   the shared store's production webhook subscriptions from staging.
+Configure a store-scoped Printful token that permits catalog reads and live
+shipping quotes. Keep `PRINTFUL_MODE=disabled`, `PRINTFUL_CONFIRM_ENABLED=false`,
+`PRINTFUL_SIMULATE=true`, and `EMAIL_MODE=disabled`. Apply migration
+`0009_paypal` to the staging database before enabling the API. Run the worker and
+reconciliation with the same staging configuration and account as the web service.
 
-The API should be used for supported work. Store and private-token creation
-require Printful's dashboard or Developer Portal. A draft Printful order is
-not a separate billing sandbox.
+The sample tax rules are synthetic checkout test data. Each configured
+destination (for example `US-CO`) needs `basis_points` and a Boolean
+`tax_shipping`. Missing rules block payment. Live configuration requires owner
+approval of the rules and their applicability to the products and destinations.
 
-## Square and email
+## Webhook subscriptions
 
-- Use separate Square Sandbox credentials and location for staging payments.
-  Keep the production merchant credentials out of staging.
-- Use fixture events for staging fulfillment handling. These checks do not
-  establish production Printful callback delivery or fulfillment readiness.
-- Keep staging email disabled until a designated staging delivery setup is
-  supplied. Sending a real email requires approval of the message and recipient.
-- Keep checkout and owner-console activation gates closed until their
-  prerequisites and the requested activation are satisfied.
+Listener path is `/api/v1/webhooks/paypal`. Register the URL only after the
+operator confirms the HTTPS hostname and listener reachability. The existing
+production base would yield `https://blackmetalbuddha.com/api/v1/webhooks/paypal`
+for a future approved production deployment using that hostname.
 
-## Current readiness
+- `CHECKOUT.ORDER.APPROVED`
+- `CHECKOUT.PAYMENT-APPROVAL.REVERSED`
+- `PAYMENT.CAPTURE.COMPLETED`
+- `PAYMENT.CAPTURE.PENDING`
+- `PAYMENT.CAPTURE.DECLINED`
+- `PAYMENT.CAPTURE.DENIED` if the dashboard offers it for the configured app
+- `PAYMENT.CAPTURE.REFUNDED`
+- `PAYMENT.CAPTURE.REVERSED`
+- `PAYMENT.REFUND.PENDING`
+- `PAYMENT.REFUND.FAILED`
 
-The private staging service is running, but staging provider credentials have
-not been supplied. Its catalog is not yet connected to the shared Printful
-store. Existing disabled catalog rows do not prove current product readiness.
+Confirm the app's webhook ID is used for verification. An unsigned callback
+must be rejected and the actual app must send a successfully verified callback.
 
-The owner still needs to provide read-only Printful access, Square Sandbox
-access and the staging hostname/DNS decision through the private handoff.
-Public HTTPS and signed Square callbacks must be verified before relying on
-staging payment results.
+## Acceptance
 
-Refresh staging from the reviewed release before validating a deployment.
-Verify its source, health, database isolation and provider gates against the
-actual running instance.
+1. At the ordinary storefront, pay with a sandbox wallet. Close the tab after
+   approval during an additional run and check that the worker captures it.
+2. In a fresh browser profile, pay with a supported sandbox card while signed
+   out. Check guest visibility, labels, keyboard navigation and mobile layouts.
+   Test a decline, failed or canceled issuer authentication and canceled wallet
+   approval. Verify cart retention and capture/fulfillment state.
+3. Re-send a verified webhook, submit twice and exercise loss of the capture
+   response. Verify one capture, one fulfillment job and a simulated result.
+4. Verify a sandbox refund and its app events using the gated admin or the
+   sandbox refund command. Exercise supplier billing failure using the local
+   mocked Printful adapter and verify the retry performs an external ID lookup.
+5. Record date, source revision, sanitized event and order identifiers, test
+   outcomes and failures. Keep customer data, secrets and raw payloads private.
 
-## Production verification
-
-Actual Square production payment, Printful order submission and billing,
-provider callbacks, customer email delivery, shipment tracking and refund
-reconciliation must be verified in the approved controlled production order.
-Staging results do not replace that order or authorize a charge.
-
-Follow [the launch input handoff](28_LAUNCH_INPUT_HANDOFF.md) for account steps,
-owner decisions and the controlled order approval sequence.
+The production handoff follows the
+[controlled canary runbook](24_PHASE1_LAUNCH_RUNBOOK.md).

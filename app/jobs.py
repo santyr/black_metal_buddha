@@ -12,6 +12,8 @@ from .fulfillment.printful import (
 )
 from .models import Job, Order, Shipment
 from .notifications.email import EmailSender
+from .payments.paypal import PayPalClient
+from .paypal_checkout import lock_order, reconcile_payment
 from .settings import Settings, settings
 
 
@@ -49,6 +51,7 @@ def process_submit_printful_job(
         session.commit()
         return
 
+    lock_order(session, order)
     if order.payment_state != "COMPLETED":
         job.state = "FAILED"
         job.last_error = "Order is not paid"
@@ -68,6 +71,14 @@ def process_submit_printful_job(
         session.commit()
         return
 
+    if config.printful_simulate:
+        config.validate_safety()
+        order.fulfillment_state = "SIMULATED"
+        job.state = "COMPLETED"
+        job.last_error = None
+        session.commit()
+        return
+
     if config.printful_mode == "disabled":
         job.state = "PENDING"
         job.last_error = "Printful disabled by configuration"
@@ -76,6 +87,7 @@ def process_submit_printful_job(
         return
 
     pf = client or PrintfulClient(config)
+    confirming = False
     try:
         existing = pf.get_order_by_external_id(order.order_number)
         data = existing or pf.create_draft_order(order)
@@ -123,6 +135,7 @@ def process_submit_printful_job(
                     f"Printful cost {cost_cents} exceeds customer order total {order.total_cents}"
                 )
 
+            confirming = True
             data = pf.confirm_order(f"@{order.order_number}")
             provider_status = str(data.get("status") or "pending").lower()
             cost_status, cost_currency, cost_cents = extract_printful_costs(data)
@@ -153,6 +166,12 @@ def process_submit_printful_job(
         _fail_permanently(session, job, order, exc)
     except Exception as exc:
         _retry_or_fail(session, job, exc)
+        if confirming:
+            lock_order(session, order)
+            if order.payment_state == "COMPLETED" and order.order_state not in {"REFUNDED", "SHIPPED", "PARTIALLY_SHIPPED"}:
+                order.order_state = "FULFILLMENT_HOLD"
+                order.fulfillment_state = "HOLD"
+                session.commit()
 
 
 def process_email_job(
@@ -232,6 +251,13 @@ def process_pending_jobs(
         try:
             if job.job_type == "SUBMIT_PRINTFUL_ORDER":
                 process_submit_printful_job(session, job, config=config)
+            elif job.job_type == "CAPTURE_PAYPAL_ORDER":
+                order = session.get(Order, job.order_id)
+                reconcile_payment(session, order, PayPalClient(config), capture_approved=True)
+                if not order.paypal_capture_id and order.payment_state == "PENDING":
+                    raise RuntimeError("PayPal has not confirmed the approved order")
+                job.state = "COMPLETED"
+                job.last_error = None
             elif job.job_type.startswith("SEND_"):
                 process_email_job(session, job, config=config)
             else:

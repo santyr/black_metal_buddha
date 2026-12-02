@@ -122,11 +122,11 @@ Run the public smoke test after every deployment.
 
 Record the previously deployed commit before updating.
 
-If a deployment fails, check out that known-good commit, reinstall requirements if necessary, restart the service, and run both local and public health checks.
+For a PayPal deployment, use the [in-flight payment rollback procedure](../docs/24_PHASE1_LAUNCH_RUNBOOK.md#paypal-rollback).
 
 ## Phase 0 boundary
 
-Do not add Square or Printful secrets to this environment yet. No checkout, customer order, or payment flow should be enabled until Phase 1.
+Keep preview deployments free of payment credentials and transactional activation. Use the environment-specific Phase 1 procedure for checkout.
 
 
 ---
@@ -168,3 +168,13 @@ safe initial settings are in `deploy/staging.env.example`.
 
 See `docs/27_PRIVATE_STAGING.md` for the deployment procedure, SSH forwarding,
 verified isolation, and remaining provider callback setup.
+
+
+## PayPal environments
+
+Follow the [private staging setup](../docs/27_PRIVATE_STAGING.md) for the
+sandbox app, HTTPS ingress, event names and simulation configuration. Set
+production PayPal values in `/etc/blackmetalbuddha/blackmetalbuddha.env` with
+restricted permissions. Web, worker and reconciliation must load the same
+environment and schema revision. Keep the public and Printful confirmation
+gates closed until the applicable runbook steps are explicitly authorized.

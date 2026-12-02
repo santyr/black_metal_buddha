@@ -2,13 +2,13 @@
 {% block content %}
 <section class="page-hero shell narrow">
   <p class="eyebrow">CHECKOUT</p>
-  <h1>Shipping before payment.</h1>
-  <p>Black Metal Buddha verifies your cart and shipping server-side, then hands payment to Square's hosted checkout.</p>
+  <h1>{{ "Controlled PayPal checkout" if checkout_canary else "Shipping before payment." }}</h1>
+  {% if not checkout_canary %}<p>Enter your shipping address to see your final USD total and payment options.</p>{% endif %}
 </section>
 
-<section class="section shell checkout-layout" data-checkout-app>
+<section class="section shell checkout-layout" data-checkout-app{% if checkout_canary %} data-checkout-canary{% endif %}>
   <div class="checkout-main">
-    <div class="checkout-step">
+    <div class="checkout-step"{% if checkout_canary %} hidden{% endif %}>
       <p class="step-number">01</p>
       <h2>Shipping address</h2>
       <form data-checkout-form novalidate>
@@ -61,8 +61,8 @@
       <p class="step-number">02</p>
       <h2>Shipping</h2>
       <div data-shipping-rates></div>
-      <button class="button button-primary" type="button" data-square-button disabled>Continue to secure Square checkout</button>
-      <p class="microcopy">Square calculates applicable tax using the store's configured tax rules. Your final total is verified before redirect.</p>
+      <button class="button button-primary" type="button" data-price-button disabled>Review total</button>
+      <button type="button" data-edit-address>Edit shipping address</button>
     </div>
 
     <div class="checkout-status" data-checkout-status role="status" aria-live="polite"></div>
@@ -73,11 +73,32 @@
     <div data-checkout-items></div>
     <div class="summary-line"><span>Merchandise</span><strong data-checkout-subtotal>—</strong></div>
     <div class="summary-line"><span>Shipping</span><strong data-checkout-shipping>Calculated next</strong></div>
-    <div class="summary-line"><span>Tax</span><strong>Calculated by Square</strong></div>
+    <div class="summary-line"><span>Tax</span><strong data-checkout-tax>Calculated next</strong></div>
+    <div class="summary-line"><span>Total (USD)</span><strong data-checkout-total>—</strong></div>
+    <section data-payment hidden aria-labelledby="payment-heading">
+      <h2 id="payment-heading">Payment</h2>
+      <paypal-button type="pay" data-wallet="paypal" hidden></paypal-button>
+      <paypal-pay-later-button data-wallet="paylater" hidden></paypal-pay-later-button>
+      <venmo-button type="pay" data-wallet="venmo" hidden></venmo-button>
+      <fieldset data-guest-card hidden>
+        <legend>Credit or debit card</legend>
+        <p>Pay as a guest. No account required.</p>
+        <div class="paypal-card-field" data-card-field="number"></div>
+        <div class="paypal-card-field" data-card-field="expiry"></div>
+        <div class="paypal-card-field" data-card-field="cvv"></div>
+        <label for="billing-postal">Billing ZIP or postal code</label>
+        <input id="billing-postal" autocomplete="billing postal-code" maxlength="32">
+        <button class="button button-primary" type="button" data-pay-card>Pay by card</button>
+      </fieldset>
+      <p data-card-availability></p>
+    </section>
   </aside>
 </section>
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/checkout.js?v=4" defer></script>
+{% if paypal_sdk_host %}
+<script src="{{ paypal_sdk_host }}/web-sdk/v6/core" defer></script>
+{% endif %}
+<script src="/static/checkout.js?v=6" defer></script>
 {% endblock %}
